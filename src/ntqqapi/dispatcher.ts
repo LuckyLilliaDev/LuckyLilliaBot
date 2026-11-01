@@ -711,6 +711,11 @@ async function handleGroupInvitation(ctx: Context, msg: InferProtoModel<typeof M
 
 function handleChatMessage(ctx: Context, msg: InferProtoModel<typeof Msg.Message>, msgType: number, payload: Buffer) {
   const routingHead = msg.routingHead
+  if (msgType === MsgType.GroupMessage && !routingHead.group) {
+    // Seen in the wild (2026-11-01), kind unknown: with no group it fits no chat; the hex shows what it was
+    ctx.logger.warn(`skipped a group message push without its group: subType=${msg.contentHead.subType} fromUin=${routingHead.fromUin} hex=${payload.toString('hex')}`)
+    return
+  }
   ctx.store.addUix([{
     uid: routingHead.fromUid,
     uin: routingHead.fromUin
@@ -798,6 +803,7 @@ export function convertToRawMessage(msg: InferProtoModel<typeof Msg.Message>, ra
 
   if (!routingHead || !contentHead) return null
   if (!routingHead.fromUin) return null // 已删除的消息没有它
+  if (msgType === MsgType.GroupMessage && !routingHead.group) return null
 
   let chatType: ChatType
   let peerUin: number
