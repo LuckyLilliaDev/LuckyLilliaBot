@@ -1,6 +1,6 @@
 import { Status } from '@satorijs/protocol'
 import { Context } from 'cordis'
-import TimerService from '@cordisjs/plugin-timer'
+import TimerService from '@cordisjs/timer'
 import { WebSocket, WebSocketServer } from 'ws'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CredentialError, QQOfficialApi } from '@/plugin/internal/protocol/qq-official/api'

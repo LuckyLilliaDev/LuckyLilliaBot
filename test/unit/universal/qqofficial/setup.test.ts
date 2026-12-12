@@ -58,10 +58,10 @@ beforeEach(() => {
   ctx = {
     http: { fetch: fetchMock },
     plugins: { list: () => [{ name: 'builtin:qq-official', id: 'entry-1' }], describe: describeConfig, updateConfig },
-    timer: { setTimeout: (callback: () => void, delay: number) => {
+    timeout: (callback: () => void, delay: number) => {
       const timer = setTimeout(callback, delay)
       return () => clearTimeout(timer)
-    } },
+    },
     effect: (callback: () => () => void) => disposeEffects.push(callback()),
     webuiServer: { route: vi.fn() },
   } as unknown as Context

@@ -50,7 +50,7 @@ export class QQOfficialSetup {
     this.sessions.set(session.state.id, session)
     // Retain a few terminal states for a tab still polling an old session; no QR or keys remain in them.
     while (this.sessions.size > 16) this.sessions.delete(this.sessions.keys().next().value!)
-    session.stopDeadline = this.ctx.timer.setTimeout(() => {
+    session.stopDeadline = this.ctx.timeout(() => {
       if (this.live(session)) this.finish(session, 'expired', '本次扫码已超时，请重新获取二维码')
     }, SESSION_TIMEOUT)
     void this.run(session)
@@ -169,7 +169,7 @@ export class QQOfficialSetup {
 
   private async request(session: SetupSession, action: string, body: object): Promise<Record<string, unknown>> {
     const controller = new AbortController()
-    const stop = this.ctx.timer.setTimeout(() => controller.abort(), REQUEST_TIMEOUT)
+    const stop = this.ctx.timeout(() => controller.abort(), REQUEST_TIMEOUT)
     const signal = AbortSignal.any([session.controller.signal, controller.signal])
     signal.addEventListener('abort', stop, { once: true })
     try {
@@ -232,7 +232,7 @@ export class QQOfficialSetup {
         signal.removeEventListener('abort', done)
         resolve()
       }
-      const stop = this.ctx.timer.setTimeout(done, POLL_INTERVAL)
+      const stop = this.ctx.timeout(done, POLL_INTERVAL)
       signal.addEventListener('abort', done, { once: true })
     })
   }

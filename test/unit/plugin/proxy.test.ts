@@ -6,6 +6,7 @@ import * as Proxy from '@/plugin/internal/service/proxy'
 import { proxySettings } from '@/plugin/internal/service/proxy/settings'
 import { Registries } from '@/plugin/internal/tool/market/registry'
 import HttpService from '@/universal/http'
+import { unload } from '@/universal/cordis'
 import { startConnectProxy } from '../examples/fakeAi'
 
 let target: Server
@@ -71,8 +72,8 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
-  await ctx.registry.delete(Proxy)
-  await ctx.registry.delete(HttpService)
+  await unload(ctx, Proxy)
+  await unload(ctx, HttpService)
   target.closeAllConnections()
   await new Promise(resolve => target.close(resolve))
 })
@@ -92,7 +93,7 @@ describe('the builtin proxy', () => {
     const extended = ctx.http.extend({ baseURL: far, proxyAgent: override })
     expect(extended.proxy('/resource')).toBe(override)
     expect(extended.proxy('/resource', { proxyAgent: '' })).toBe('')
-    await ctx.registry.delete(Proxy)
+    await unload(ctx, Proxy)
     expect(extended.proxy('/resource')).toBe('')
     await ctx.plugin(Proxy, { proxyAgent: '' })
     expect(ctx.http.proxy(far)).toBe('')
@@ -113,7 +114,7 @@ describe('the builtin proxy', () => {
     expect(() => ctx.http.proxy(far, { proxyAgent: 'http://fixture:%ZZ@127.0.0.1:9' })).toThrow('Invalid proxy address')
     expect(() => ctx.http.proxy(far, { proxyAgent: 'ftp://127.0.0.1:9' })).toThrow('Invalid proxy address')
     await expect(text(far, { proxyAgent: invalid })).rejects.toThrow('Invalid proxy address')
-    await ctx.registry.delete(Proxy)
+    await unload(ctx, Proxy)
     await ctx.plugin(Proxy, { proxyAgent: invalid })
     expect(() => ctx.http.proxy(far)).toThrow('Invalid proxy address')
     expect(hits).toEqual([])
@@ -199,7 +200,7 @@ describe('the builtin proxy', () => {
     try {
       await ctx.plugin(Proxy, { proxyAgent: proxy.url })
       expect(await text(`${far}/on`)).toBe('hello')
-      await ctx.registry.delete(Proxy)
+      await unload(ctx, Proxy)
       await expect(text(`${far}/off`)).rejects.toMatchObject({ code: 'ENOTFOUND' })
       expect(proxy.tunnels).toHaveLength(1)
     } finally {

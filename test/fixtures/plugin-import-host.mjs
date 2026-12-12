@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { Context } from 'cordis'
-import Timer from '@cordisjs/plugin-timer'
+import Timers from '../../src/universal/timer.ts'
 import PluginService from '../../src/plugin/host/index.ts'
 
 await fs.mkdir(path.resolve('output'), { recursive: true })
@@ -31,10 +31,12 @@ await fixture('middle', {
 }, { provider: '^1.0.0' })
 await fs.writeFile(file, JSON.stringify({ version: 1, entries: [], trusted: ['provider', 'consumer', 'middle'] }))
 const ctx = new Context()
-const timer = await ctx.plugin(Timer)
+const timers = ctx.plugin(Timers)
+await timers
 let host
 try {
-  host = await ctx.plugin(PluginService, { file, roots: [plugins] })
+  host = ctx.plugin(PluginService, { file, roots: [plugins] })
+  await host
   const service = ctx.plugins
   const find = name => service.list().find(p => p.name === name)
   await service.enable(find('provider').id)
@@ -48,6 +50,6 @@ try {
   console.log('Host startup and provider/consumer reload passed without dependency links')
 } finally {
   await host?.dispose()
-  await timer.dispose()
+  await timers.dispose()
   await fs.rm(root, { recursive: true, force: true })
 }

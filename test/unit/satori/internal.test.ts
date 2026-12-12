@@ -113,7 +113,8 @@ describe('ctx.satori.internal', () => {
     .all('/:action', async c => c.json({ action: c.req.param('action'), method: c.req.method, body: await c.req.text(), user: c.req.header('Satori-User-ID') }))
 
   it('serves a plugin route under its name, any method, behind the token, until the plugin goes away', async () => {
-    const plugin = await ctx.plugin({ inject: ['satori'], apply: (ctx: Context) => { ctx.satori.internal('demo', extension()) } })
+    const plugin = ctx.plugin({ inject: ['satori'], apply: (ctx: Context) => { ctx.satori.internal('demo', extension()) } })
+    await plugin
     expect(await (await request('demo/ping', { body: 'payload' })).json()).toEqual({ action: 'ping', method: 'POST', body: 'payload', user: '123456' })
     expect(await (await request('demo/ping', { method: 'GET', login: false })).json()).toMatchObject({ action: 'ping', method: 'GET' })
     expect((await request('demo/ping', { token: '' })).status).toBe(403)

@@ -37,7 +37,8 @@ describe('BotsService', () => {
   it('keeps a bot registered for as long as the plugin that registered it', async () => {
     const changes: boolean[] = []
     ctx.on('bot/status', changed => { changes.push(ctx.bots.get(changed.sid) === changed) })
-    const adapter = await ctx.plugin({ inject: ['bots'], apply: (ctx: Context) => { ctx.bots.register(bot) } })
+    const adapter = ctx.plugin({ inject: ['bots'], apply: (ctx: Context) => { ctx.bots.register(bot) } })
+    await adapter
     expect(ctx.bots.get(bot.sid)).toBe(bot)
     expect([...ctx.bots]).toEqual([bot])
     expect(() => ctx.bots.register(bot)).toThrow(/already registered/)
@@ -134,7 +135,8 @@ describe('the host\'s listener policy', () => {
   })
 
   async function plugin(name: string, apply: (ctx: Context) => void) {
-    const fiber = await ctx.plugin({ apply })
+    const fiber = ctx.plugin({ apply })
+    await fiber
     owners.set(fiber.ctx.fiber, name)
   }
 

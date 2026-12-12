@@ -1,6 +1,6 @@
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 import { Context, type Fiber, Service } from 'cordis'
-import TimerService from '@cordisjs/plugin-timer'
+import TimerService from '@cordisjs/timer'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { applyLegacyConfig, legacyConfig } from '@/main/config/legacyConfig'
@@ -100,9 +100,13 @@ async function pluginContext(options: { trusted?: boolean; disabled?: boolean; c
     id: 'legacy01', name, disabled: options.disabled !== false, config: options.config ?? { http: { port: 3081, token: 'secret' } },
   }] }))
   const ctx = new Context()
-  mounted.push(await ctx.plugin(TimerService))
-  mounted.push(await ctx.plugin(BaseConfig))
-  mounted.push(await ctx.plugin(PluginService, { file, roots: [root], trust: true }))
+  const timer = ctx.plugin(TimerService)
+  mounted.push(timer, ctx.plugin(BaseConfig))
+  // A fiber awaited while still pending resolves at once, so let timer come up first
+  await timer
+  const plugins = ctx.plugin(PluginService, { file, roots: [root], trust: true })
+  mounted.push(plugins)
+  await plugins
   return { ctx, file, name }
 }
 

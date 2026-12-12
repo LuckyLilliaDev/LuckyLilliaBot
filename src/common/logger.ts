@@ -1,8 +1,13 @@
-import { Logger, defaultFormatters } from 'cordis'
+import { Logger, type Exporter, type Formatter } from 'cordis'
 
 // %h: Buffer -> hex. cordis 只在 level 通过时才调格式化符, 关着 debug 不会算 hex
-defaultFormatters.h = (value: unknown) =>
+const hex: Formatter = (value) =>
   Buffer.isBuffer(value) ? value.toString('hex') : value == null ? '' : String(value)
+
+/** cordis 4 looks for custom placeholders in each exporter's own formatters */
+export function formatHex(exporter: Exporter): void {
+  exporter.formatters = { ...exporter.formatters, h: hex }
+}
 
 const DEBUG_ARGV = process.argv.includes('--debug')
 const LEVELS: Record<string, number> = { error: 0, warn: 1, info: 2, debug: 3 }

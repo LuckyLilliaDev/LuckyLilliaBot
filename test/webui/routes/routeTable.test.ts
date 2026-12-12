@@ -59,7 +59,8 @@ describe('WebuiServer.route', () => {
       const body = await c.req.parseBody()
       return c.text((body.file as File).name)
     })
-    const plugin = await ctx.plugin({ inject: ['webuiServer'], apply: (ctx: Context) => { ctx.webuiServer.route('/api/demo/', demo) } })
+    const plugin = ctx.plugin({ inject: ['webuiServer'], apply: (ctx: Context) => { ctx.webuiServer.route('/api/demo/', demo) } })
+    await plugin
 
     expect(await (await request('/api/demo')).text()).toBe('ok')
     expect(await (await request('/api/demo/echo', { method: 'POST', body: 'payload' })).text()).toBe('payload')
@@ -84,7 +85,8 @@ describe('WebuiServer.route', () => {
 
   it('serves public routes outside /api without the login, and keeps the two apart', async () => {
     const hook = { fetch: () => new Response('public') }
-    const plugin = await ctx.plugin({ inject: ['webuiServer'], apply: (ctx: Context) => { ctx.webuiServer.route('/hooks', hook, { public: true }) } })
+    const plugin = ctx.plugin({ inject: ['webuiServer'], apply: (ctx: Context) => { ctx.webuiServer.route('/hooks', hook, { public: true }) } })
+    await plugin
     expect(await (await request('/hooks/github', {}, {})).text()).toBe('public')
     expect(() => ctx.webuiServer.route('/api/hooks', hook, { public: true })).toThrow('must not be under /api')
     expect(() => ctx.webuiServer.route('/hooks2', hook)).toThrow('must be under /api')

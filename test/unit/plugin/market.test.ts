@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url'
 import { Readable } from 'node:stream'
 import { crc32, createGzip, deflateRawSync, gzipSync } from 'node:zlib'
 import { Context, Fiber } from 'cordis'
-import TimerService from '@cordisjs/plugin-timer'
+import TimerService from '@cordisjs/timer'
 import { Hono } from 'hono'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PluginCategory } from '@luckylillia-dev/plugin-sdk'
@@ -653,7 +653,8 @@ describe('the market', () => {
     ctx = new Context()
     await ctx.plugin(TimerService)
     pluginsFile = path.join(caseDir, 'plugins.json')
-    service = await ctx.plugin(PluginService, { file: pluginsFile, roots: [pluginRoot], trust: true })
+    service = ctx.plugin(PluginService, { file: pluginsFile, roots: [pluginRoot], trust: true })
+    await service
     market = new Market(ctx, new Registry(registry.url), pluginRoot)
   })
 
@@ -808,13 +809,14 @@ describe('the market', () => {
   const BUILTIN = '@luckylillia-dev/plugin-example'
   const setupBuiltin = async () => {
     await service?.dispose()
-    service = await ctx.plugin(PluginService, {
+    service = ctx.plugin(PluginService, {
       file: pluginsFile, roots: [pluginRoot], trust: true, builtins: [{
         name: 'builtin:example', title: '示例内置插件', manifest: {},
         npm: { name: BUILTIN, version: '1.0.0', abi: 1 },
         plugin: { apply() { globalThis.__marketTest.push('bundled') } },
       }],
     })
+    await service
     market = new Market(ctx, new Registry(registry.url), pluginRoot)
     return ctx.plugins.list().find(entry => entry.name === 'builtin:example')!
   }
@@ -827,7 +829,9 @@ describe('the market', () => {
     const peer = new Context()
     await peer.plugin(TimerService)
     const file = path.join(path.dirname(pluginRoot), instance, 'plugins.json')
-    otherServices.push(await peer.plugin(PluginService, { file, roots: [pluginRoot], trust: true, ...extra }))
+    const plugins = peer.plugin(PluginService, { file, roots: [pluginRoot], trust: true, ...extra })
+    otherServices.push(plugins)
+    await plugins
     return { ctx: peer, file, market: new Market(peer, new Registry(registry.url), pluginRoot) }
   }
 
@@ -2225,7 +2229,8 @@ describe('the market', () => {
     await service!.dispose()
     ctx = new Context()
     await ctx.plugin(TimerService)
-    service = await ctx.plugin(PluginService, { file: pluginsFile, roots: [pluginRoot], trust: true })
+    service = ctx.plugin(PluginService, { file: pluginsFile, roots: [pluginRoot], trust: true })
+    await service
     market = new Market(ctx, new Registry(registry.url), pluginRoot)
     expect(ctx.plugins.list()).toEqual([])
     const result = await market.install(name)

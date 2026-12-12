@@ -47,8 +47,8 @@ export class PluginDataDirs {
   }
 
   /**
-   * The entry's `ctx.baseUrl`: ecosystem plugins such as @cordisjs/plugin-database-sqlite resolve relative
-   * paths with `new URL(path, ctx.baseUrl)`. The trailing separator matters, or the last segment is dropped.
+   * The entry's `ctx.baseUrl`, for a plugin that resolves relative paths with `new URL(path, ctx.baseUrl)`.
+   * The trailing separator matters, or the last segment is dropped.
    * Undefined for a name no directory can be derived from, so that does not stop the entry from mounting.
    */
   baseUrl(name: string): string | undefined {

@@ -114,7 +114,7 @@ timer             trophy          users           wrench      zap
 
 ### 后端
 
-模板使用 `tsc`，将 `src` 编译到 `lib`。保持 `moduleResolution: Bundler`：当前 cordis 声明中有不带后缀的相对导入，`NodeNext` 可能造成类型解析不完整。
+模板使用 `tsc`，将 `src` 编译到 `lib`。保持 `moduleResolution: Bundler`：4.0.0-rc.11 及更早的 cordis 声明里有不带后缀的相对导入，`NodeNext` 无法解析。
 
 自己的相对导入仍写 `.js`，例如 `import { format } from './format.js'`。TypeScript 会定位到 `format.ts`，生成的 Node ESM 也能正常解析；`Bundler` 模式不会替产物补扩展名。
 

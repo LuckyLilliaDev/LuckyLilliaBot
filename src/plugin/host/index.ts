@@ -3,7 +3,8 @@ import { readFile, realpath } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { Context, Fiber, FiberState, Inject, Plugin, Service, resolveConfig, symbols } from 'cordis'
+import { Context, Fiber, FiberState, Inject, Service, ValidationError, symbols } from 'cordis'
+import type { Component, Impl } from 'cordis'
 import type { LLBotManifest } from '@luckylillia-dev/plugin-sdk'
 import type Schema from 'schemastery'
 import { hydrate, SchemaNode } from '@/common/schema/model'
@@ -20,6 +21,7 @@ import {
 } from './store'
 import { watchPluginRoots } from './watcher'
 import { SharedPackages, type SharedPackageChange, type SharedPackageResult } from './shared-packages'
+import { hooksOf } from '../../universal/cordis'
 import { removeScannedPackage, scannedPackagePath } from './package-location'
 import { PluginDataDirs } from './storage'
 import { maskSecrets, restoreSecrets, secretPaths } from './secrets'
@@ -32,6 +34,8 @@ export type { BuiltinPackageIdentity, BuiltinPackageInfo } from './builtin-packa
 declare module 'cordis' {
   interface Context {
     plugins: PluginService
+    /** The directory an entry is mounted under, as a URL ending with a slash; see PluginDataDirs.baseUrl */
+    baseUrl?: string | undefined
   }
   interface Events {
     /** @mode emit. `id` is undefined when the entry list itself changed. */
@@ -150,7 +154,7 @@ export interface BuiltinPlugin {
   /** Entry name; the `builtin:` prefix keeps it apart from package names. */
   name: string
   npm?: BuiltinPackageIdentity
-  plugin: Plugin
+  plugin: Component
   title: string
   manifest: LLBotManifest
   core?: boolean
@@ -161,7 +165,7 @@ export interface BuiltinPlugin {
    * needs before the entry is switched on, e.g. the route sending a test email. It is mounted under the plugin
    * service, not as part of the entry, so it has no status, settings or data directory of its own.
    */
-  standby?: Plugin
+  standby?: Component
 }
 
 export { SECRET_MASK } from './secrets'
@@ -243,7 +247,7 @@ export class PluginConfigError extends TypeError {
 }
 
 interface LoadedModule {
-  plugin?: Plugin
+  plugin?: Component
   error?: string
 }
 
@@ -273,10 +277,12 @@ const FIBER_STATES: Record<FiberState, PluginState> = {
   [FiberState.FAILED]: 'failed',
   [FiberState.DISPOSED]: 'disposed',
   [FiberState.UNLOADING]: 'loading',
+  // A config applied in place: the plugin keeps running
+  [FiberState.UPDATING]: 'active',
 }
 
 class PluginService extends Service {
-  static inject = ['timer']
+  static inject = ['std:timer']
 
   private store: PluginStore
   private data: PluginsFile = { version: 1, entries: [] }
@@ -364,7 +370,7 @@ class PluginService extends Service {
     if (trustSet) data.trusted = [...new Set(data.entries.filter(entry => !entry.disabled && !this.builtins.has(entry.name)).map(entry => entry.name))]
     await this.builtinPackages.restore(this.sdkVersion).catch(error => this.ctx.logger.warn(errorText(error)))
     await this.builtinPackages.load(this.builtins, value => {
-      const plugin = value as Plugin
+      const plugin = value as Component
       return !!plugin && (typeof plugin === 'function' || typeof plugin.apply === 'function') && !bundlesOwnCordis(plugin)
     })
     for (const pkg of this.builtinPackages.list()) {
@@ -373,7 +379,7 @@ class PluginService extends Service {
     const reconciled = this.reconcileBuiltins()
     if ((reconciled || trustSet) && !error) await this.save()
 
-    this.ctx.on('internal/status', fiber => this.onFiberStatus(fiber))
+    this.ctx.on('internal/status', (fiber, old) => this.onFiberStatus(fiber, old))
     const policy: ListenerPolicy = {
       owner: ctx => this.entryOfFiber(ctx.fiber),
       accepts: (id, place) => acceptsScope(this.runtimes.get(id)?.entry.scope, place),
@@ -391,7 +397,7 @@ class PluginService extends Service {
     }
     const dirs = this.dataDirs
     if (dirs) {
-      this.home.accessor('storage', {
+      this.home.reflect.accessor('storage', {
         get() {
           // Reached from a service method another plugin called, `this` is the caller's context and the
           // service's own sits under symbols.shadow: the files belong to whoever defined the code
@@ -900,7 +906,7 @@ class PluginService extends Service {
       }
     }
     const describe = (name: string, required: boolean): DependencyInfo => {
-      const impl = this.ctx.reflect._getImpl(name)
+      const impl = this.implOf(name)
       return {
         name,
         required,
@@ -1013,7 +1019,7 @@ class PluginService extends Service {
   private configModel(Config: unknown): { schema: unknown; node: SchemaNode | null; defaults: unknown } {
     let defaults: unknown = {}
     try {
-      defaults = resolveConfig({ Config } as Plugin.Runtime, undefined) ?? {}
+      defaults = resolveConfig(Config, undefined) ?? {}
     } catch {
       // required fields without defaults
     }
@@ -1231,7 +1237,7 @@ class PluginService extends Service {
     await this.mount(rt, mod.plugin)?.await().catch(() => {})
   }
 
-  private mount(rt: Runtime, plugin: Plugin): Fiber | undefined {
+  private mount(rt: Runtime, plugin: Component): Fiber | undefined {
     if (this.isClosing() || this.sharedChanges.has(rt.entry.name)) return
     // The package list may have changed while its module was being imported. Reloads use this gate too.
     if (this.packageBlock(rt)) {
@@ -1243,9 +1249,9 @@ class PluginService extends Service {
     rt.error = undefined
     try {
       // ctx.plugin() hands back a thenable wrapper; internal/status reports the fiber itself
-      // Mounted under a context carrying the entry's baseUrl, which the plugin's own context inherits
-      const baseUrl = this.dataDirs?.baseUrl(rt.entry.name)
-      const parent = baseUrl ? this.home.extend({ baseUrl }) : this.home
+      // Mounted under a context carrying the entry's baseUrl, which the plugin's own context inherits. Also when
+      // there is none: cordis 4 throws on a property it does not know, where ctx.baseUrl used to be undefined
+      const parent = this.home.extend({ baseUrl: this.dataDirs?.baseUrl(rt.entry.name) })
       const fiber = parent.plugin(plugin, rt.entry.config).ctx.fiber
       this.fiberIds.set(fiber, rt.entry.id)
       this.dataDirs?.register(fiber, rt.entry.name)
@@ -1392,7 +1398,7 @@ class PluginService extends Service {
     }
   }
 
-  private onFiberStatus(fiber: Fiber) {
+  private onFiberStatus(fiber: Fiber, old: FiberState) {
     this.observeBuiltinFailure(fiber)
     const id = this.fiberIds.get(fiber)
     const rt = id === undefined ? undefined : this.runtimes.get(id)
@@ -1406,6 +1412,9 @@ class PluginService extends Service {
       })
       return
     }
+    // A config applied in place passes through UPDATING and back: the plugin kept running, so nothing of it changed
+    const inPlace = fiber.state === FiberState.UPDATING || (old === FiberState.UPDATING && fiber.state === FiberState.ACTIVE)
+    if (inPlace) return
     if (fiber.state === FiberState.ACTIVE) {
       rt.error = undefined
       rt.listenerError = undefined
@@ -1469,7 +1478,7 @@ class PluginService extends Service {
 
   private noticeOf(builtin: BuiltinPlugin, rt: Runtime): string | undefined {
     try {
-      return builtin.config!.notice!(resolveConfig({ Config: builtin.plugin.Config } as Plugin.Runtime, rt.entry.config ?? {}))
+      return builtin.config!.notice!(resolveConfig(builtin.plugin.Config, rt.entry.config ?? {}))
     } catch {
       // A config the schema rejects: saving it says why
     }
@@ -1485,14 +1494,22 @@ class PluginService extends Service {
 
   /** ctx.get() ignores Service.check, so a service gated on login would look available before it */
   private isAvailable(name: string): boolean {
-    const impl = this.ctx.reflect._getImpl(name)
+    const impl = this.implOf(name)
     return !!impl && (impl.check === undefined || !!impl.check.call(impl.value))
+  }
+
+  /** The record behind service `name`, once its provider is up: what ctx.get() resolves, check included */
+  private implOf(name: string): Impl | undefined {
+    const key = this.ctx[Context.isolate][name]
+    if (!key) return
+    const impl = this.ctx.reflect.store[key]
+    return impl?.ctx.fiber.isReady ? impl : undefined
   }
 
   /** Entries with a bot/message listener of their own. */
   private messageOwners(): Set<string> {
     const owners = new Set<string>()
-    for (const hook of (this.ctx.events._hooks as Record<string, { ctx: Context }[] | undefined>)['bot/message'] ?? []) {
+    for (const hook of hooksOf(this.ctx, 'bot/message')) {
       const id = this.entryOfFiber(hook.ctx.fiber)
       if (id !== undefined) owners.add(id)
     }
@@ -1515,8 +1532,9 @@ class PluginService extends Service {
     const plugin = builtin ? undefined : this.modules.get(rt.entry.name)?.plugin
     if (plugin) {
       service.required = [...new Set([...service.required, ...Object.keys(Inject.resolve(plugin.inject))])]
-      const provide = plugin.provide === undefined ? [] : [plugin.provide].flat()
-      service.implements = [...new Set([...service.implements, ...provide])]
+      // `provide` names the services a plugin says it has; cordis dropped it from its component type
+      const provide = (plugin as Component & { provide?: string | string[] }).provide
+      service.implements = [...new Set([...service.implements, ...(provide === undefined ? [] : [provide].flat())])]
     }
     return service
   }
@@ -1557,7 +1575,7 @@ class PluginService extends Service {
       const installed = { ...base, version: pkg.version }
       if (!matchesPluginVersion(pkg.version, range)) return { ...installed, state: 'incompatible' }
       if (!enabled.length) return { ...installed, state: 'disabled' }
-      if (enabled.some(entry => entry.fiber?.state === FiberState.ACTIVE && !this.packageBlock(entry))) {
+      if (enabled.some(entry => entry.fiber?.isReady && !this.packageBlock(entry))) {
         return { ...installed, state: 'active' }
       }
       if (this.incompatibility(pkg) || enabled.some(entry => entry.error || entry.fiber?.state === FiberState.FAILED)) {
@@ -1706,8 +1724,18 @@ namespace PluginService {
   }
 }
 
+/** What a component's schema makes of `config`; a schema that rejects it throws a ValidationError */
+function resolveConfig(Config: unknown, config: unknown): unknown {
+  const schema = (Config as Component.Base['Config'] | undefined)?.['~standard']
+  if (!schema) return config
+  const result = schema.validate(config)
+  if ('then' in result) throw new TypeError('async config validation is not supported')
+  if (result.issues) throw new ValidationError(result.issues)
+  return result.value
+}
+
 function validateConfig(Config: unknown, config: unknown) {
-  const schema = (Config as Plugin['Config'] | undefined)?.['~standard']
+  const schema = (Config as Component.Base['Config'] | undefined)?.['~standard']
   if (!schema) return
   const result = schema.validate(config)
   if ('then' in result) throw new TypeError('async config validation is not supported')
@@ -1747,8 +1775,8 @@ function hostSdkVersion(): string | undefined {
   }
 }
 
-function unwrapPlugin(exports: Record<string, any>): Plugin | undefined {
-  if (typeof exports.apply === 'function') return exports as Plugin
+function unwrapPlugin(exports: Record<string, any>): Component | undefined {
+  if (typeof exports.apply === 'function') return exports as Component
   let value = exports.default
   // CommonJS interop from esbuild/tsc nests the real default one level deeper
   if (value?.__esModule && 'default' in value) value = value.default
@@ -1756,7 +1784,7 @@ function unwrapPlugin(exports: Record<string, any>): Plugin | undefined {
 }
 
 /** A Service subclass whose base is not our Service was built with cordis inlined. */
-function bundlesOwnCordis(plugin: Plugin): boolean {
+function bundlesOwnCordis(plugin: Component): boolean {
   if (typeof plugin !== 'function') return false
   for (let ctor = Object.getPrototypeOf(plugin); ctor && ctor !== Function.prototype; ctor = Object.getPrototypeOf(ctor)) {
     if (ctor === Service) return false

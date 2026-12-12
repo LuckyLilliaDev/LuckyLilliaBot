@@ -86,6 +86,14 @@ function safeProxyOrigin(raw: string): string {
   }
 }
 
+/**
+ * cordis 4 collects what the listeners of an event threw into an AggregateError; when one listener threw, its error
+ * is the request's own
+ */
+function thrown(error: unknown): unknown {
+  return error instanceof AggregateError && error.errors.length === 1 ? error.errors[0] : error
+}
+
 /** undici answers every failure with "fetch failed": the code is down the cause chain */
 function transportError(error: unknown, url: URL, callerSignal?: AbortSignal | null, proxy = ''): unknown {
   // The caller's own abort is theirs to handle
@@ -120,7 +128,11 @@ export class HttpClient implements Http {
     const config = mergeConfig(this.config, more)
     const url = resolve(input, config.baseURL)
     const proxy = { url: '' }
-    this.ctx.emit('http/proxy', url, proxy, config)
+    try {
+      this.ctx.emit('http/proxy', url, proxy, config)
+    } catch (error) {
+      throw thrown(error)
+    }
     return proxy.url
   }
 
@@ -143,8 +155,12 @@ export class HttpClient implements Http {
     const signals = [init.signal, config.timeout ? AbortSignal.timeout(config.timeout) : undefined]
       .filter((signal): signal is AbortSignal => !!signal)
     const request: HttpFetchInit = { ...init, headers, signal: signals.length > 1 ? AbortSignal.any(signals) : signals[0] }
-    // Not caught: a proxy that cannot be set up must fail the request, not let it go out directly
-    this.ctx.emit('http/fetch-init', url, request, config)
+    // Not caught below: a proxy that cannot be set up must fail the request, not let it go out directly
+    try {
+      this.ctx.emit('http/fetch-init', url, request, config)
+    } catch (error) {
+      throw thrown(error)
+    }
     try {
       return await fetch(url, request as RequestInit)
     } catch (error) {

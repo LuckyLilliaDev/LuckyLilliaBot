@@ -36,7 +36,8 @@ beforeEach(async () => {
     getFriendList: async () => ({ data: [] }),
   }
   await ctx.plugin(BotsService)
-  ntqq = await ctx.plugin(ntPlugin)
+  ntqq = ctx.plugin(ntPlugin)
+  await ntqq
   await ctx.plugin(SatoriAdapter, { enable: true, host: '127.0.0.1', port: 0, token: '' })
   const satori = ctx.satori as unknown as { server: { dispatch: (body: unknown) => void } }
   vi.spyOn(satori.server, 'dispatch').mockImplementation(body => { dispatched.push(body as Record<string, any>) })
@@ -120,10 +121,12 @@ describe('events', () => {
 
   it('keeps login numbers unique after another bot is removed and registered again', async () => {
     const plugin = { inject: ['bots'], apply: (ctx: Context) => { ctx.bots.register(official) } }
-    const first = await ctx.plugin(plugin)
+    const first = ctx.plugin(plugin)
+    await first
     const ntLogin = await (await request('login.get', 'ntqq', '123456', {})).json()
     await first.dispose()
-    await ctx.plugin(plugin)
+    const second = ctx.plugin(plugin)
+    await second
     expect(dispatched.map(event => event.type)).toEqual(['login-added', 'login-removed', 'login-added'])
     expect(dispatched[1].login.sn).toBe(dispatched[0].login.sn)
     expect(dispatched[2].login.sn).toBeGreaterThan(ntLogin.sn)

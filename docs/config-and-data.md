@@ -79,7 +79,7 @@ const explicit = await ctx.storage.dir('bot', 'qq:100001')
 ```ts
 import { Context, h } from '@luckylillia-dev/plugin-sdk'
 
-declare module '@cordisjs/plugin-database' {
+declare module '@cordisjs/database' {
   interface Tables {
     my_plugin_preferences: { key: string; value: string }
   }
@@ -110,7 +110,7 @@ export function apply(ctx: Context) {
 }
 ```
 
-常用操作为 `get`/`create`/`set`/`upsert`/`remove`。SDK 导出数据库类型，表定义合并到 `@cordisjs/plugin-database`（开发依赖需安装对应类型）。
+常用操作为 `get`/`create`/`set`/`upsert`/`remove`。SDK 导出数据库类型，表定义合并到 `@cordisjs/database`（开发依赖需安装对应类型）。
 
 ### 多实例
 

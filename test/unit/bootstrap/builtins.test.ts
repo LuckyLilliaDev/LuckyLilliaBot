@@ -3,7 +3,7 @@ import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { Context, Fiber, Service } from 'cordis'
-import TimerService from '@cordisjs/plugin-timer'
+import TimerService from '@cordisjs/timer'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { WebSocket } from 'ws'
 import { Config as LLBotConfig } from '@/common/types'
@@ -77,8 +77,8 @@ describe('builtin plugins', () => {
     writeFileSync(file, JSON.stringify({ version: 1, entries: [{ id: 'a0000002', name: 'builtin:satori', config: satori }] }))
 
     const ctx = new Context()
-    for (const plugin of [TimerService, HttpService, MockConfig, BotsService]) mounted.push(await ctx.plugin(plugin))
-    mounted.push(await ctx.plugin(PluginService, { file, roots: [], resolver: false, builtins: builtinPlugins }))
+    for (const plugin of [TimerService, HttpService, MockConfig, BotsService]) mounted.push(ctx.plugin(plugin))
+    mounted.push(ctx.plugin(PluginService, { file, roots: [], resolver: false, builtins: builtinPlugins }))
 
     const id = (name: string) => ctx.plugins.list().find(status => status.name === name)!.id
     const states = () => Object.fromEntries(ctx.plugins.list().map(status => [status.name, status.state]))
@@ -144,10 +144,12 @@ describe('builtin plugins', () => {
       return new Response('{}', { status: 503 })
     }))
     const ctx = new Context()
-    const timer = await ctx.plugin(TimerService)
-    const bots = await ctx.plugin(BotsService)
+    const timer = ctx.plugin(TimerService)
+    await timer
+    const bots = ctx.plugin(BotsService)
     const builtins = builtinPlugins.filter(builtin => builtin.name === 'builtin:qq-official')
-    const service = await ctx.plugin(PluginService, { file: path.join(tmp, 'qq-official.json'), roots: [], resolver: false, builtins })
+    const service = ctx.plugin(PluginService, { file: path.join(tmp, 'qq-official.json'), roots: [], resolver: false, builtins })
+    await service
     try {
       const [enabled] = ctx.plugins.list()
       const id = enabled.id

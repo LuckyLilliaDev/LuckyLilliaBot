@@ -4,6 +4,7 @@ import { Context } from 'cordis'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HttpConfig, HttpFetchInit } from '@luckylillia-dev/plugin-sdk'
 import HttpService from '@/universal/http'
+import { unload } from '@/universal/cordis'
 import { PNG } from '../examples/fakeAi'
 
 interface Seen {
@@ -45,7 +46,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
-  await ctx.registry.delete(HttpService)
+  await unload(ctx, HttpService)
   server.closeAllConnections()
   await new Promise(resolve => server.close(resolve))
 })

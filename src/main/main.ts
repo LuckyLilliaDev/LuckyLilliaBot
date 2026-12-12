@@ -14,13 +14,14 @@ import {
 import Log from './log'
 import { Config as LLBotConfig } from '../common/types'
 import { Context } from 'cordis'
+import type { Exporter } from 'cordis'
 import { DATA_DIR, LOG_DIR, TEMP_DIR } from '../common/globalVars'
 import { existsSync, mkdirSync } from 'node:fs'
 import { version } from '../version'
 import { getPluginDirs, isPluginHmr } from '@/common/utils/environment'
-import { setConfigLogLevel, getLogLevel, bindLoggerFactory, getLogger } from '@/common/logger'
-import LoggerConsole from '@cordisjs/plugin-logger-console'
-import TimerService from '@cordisjs/plugin-timer'
+import { formatHex, setConfigLogLevel, getLogLevel, bindLoggerFactory, getLogger } from '@/common/logger'
+import LoggerConsole from '@cordisjs/logger-console'
+import Timers from '@/universal/timer'
 import ConfigService from './config'
 import { liftBuiltinSettings, migrateToInstances, renameNativeQQSettings, migrateExtractedPlugins, migrateNTQQMessaging, migrateRenamedPackages, migrateWebuiToken } from './config/migrate'
 import { lockInstance } from './instanceLock'
@@ -39,11 +40,12 @@ declare module 'cordis' {
   }
 }
 
-function applyLogLevel(ctx: Context): void {
+/** The exporters whose threshold follows the config: cordis 4 no longer lists a logger's exporters */
+function applyLogLevel(exporters: readonly Exporter[]): void {
   const level = getLogLevel()
-  ctx.logger.exporters.forEach((exp) => {
-    exp.levels = { ...exp.levels, default: level }
-  })
+  for (const exporter of exporters) {
+    exporter.levels = { ...exporter.levels, default: level }
+  }
 }
 
 async function onLoad() {
@@ -64,14 +66,21 @@ async function onLoad() {
   installFFmpegBridge(ctx)
   const stop = installHostLifecycle(() => ctx.fiber.dispose(), error => getLogger('main').error(error))
 
-  // Awaited: until their exporters are in, log lines go nowhere (the migration below logs what it moved)
-  await ctx.plugin(Log)
-  await ctx.plugin(LoggerConsole, {
+  // Awaited: until their exporters are in, log lines go nowhere (the migration below logs what it moved).
+  // Each awaits to the exporter itself: both load at once, neither injecting a service
+  const log = await ctx.plugin(Log)
+  const consoleExporter = await ctx.plugin(LoggerConsole, {
     // 2 = INFO, 3 = DEBUG
     levels: {
       default: getLogLevel()
     }
   })
+  const exporters: Exporter[] = []
+  for (const exporter of [log, consoleExporter]) {
+    if (!exporter) continue
+    formatHex(exporter)
+    exporters.push(exporter)
+  }
   bindLoggerFactory((name) => ctx.logger(name))
   const startupFailed = async (error: unknown): Promise<never> => {
     ctx.logger('main').error(startupPluginError(error))
@@ -107,9 +116,9 @@ async function onLoad() {
     process.exit(1)
   }
   ctx.logger('main').info(`实例 ${instance.name}（${instance.reason}），配置在 ${configPaths.instance()}`)
-  // PluginService injects timer. Cordis await() returns immediately for a PENDING fiber, so make this dependency
+  // PluginService injects std:timer. Cordis await() returns immediately for a PENDING fiber, so make this dependency
   // active before mounting it; startup --plugin actions must wait for its scan and shared-directory registration.
-  await ctx.plugin(TimerService)
+  await ctx.plugin(Timers)
   ctx.plugin(HttpService)
   ctx.plugin(ConfigService)
   ctx.plugin(BotsService)
@@ -132,8 +141,8 @@ async function onLoad() {
     ctx.logger.info(redactStartupArgv(process.argv))
     const config = ctx.config.get()
     setConfigLogLevel(config.logLevel)
-    applyLogLevel(ctx)
-    ctx.on('llob/config-updated', c => { setConfigLogLevel(c.logLevel); applyLogLevel(ctx) })
+    applyLogLevel(exporters)
+    ctx.on('llob/config-updated', c => { setConfigLogLevel(c.logLevel); applyLogLevel(exporters) })
     ctx.config.listenChange(c => {
       ctx.parallel('llob/config-updated', c)
     })

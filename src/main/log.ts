@@ -5,7 +5,7 @@ import { LOG_DIR } from '@/common/globalVars'
 import { noop, Time } from 'cosmokit'
 import { Exporter, Message } from 'cordis'
 import { inspect } from 'node:util'
-import { getLogLevel } from '@/common/logger'
+import { formatHex, getLogLevel } from '@/common/logger'
 import { logFilename, pruneOldLogs } from './logFiles'
 
 declare module 'cordis' {
@@ -71,6 +71,7 @@ export default class Log implements Exporter {
       o: inspectFormatter,
       O: inspectFormatter,
     }
+    formatHex(this)
 
     stat(this.currentFile, (err, stats) => {
       if (!err && stats) {

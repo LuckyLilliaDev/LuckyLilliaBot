@@ -2,7 +2,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sy
 import { realpath } from 'node:fs/promises'
 import path from 'node:path'
 import { Context } from 'cordis'
-import TimerService from '@cordisjs/plugin-timer'
+import TimerService from '@cordisjs/timer'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import PluginService from '@/plugin/host'
 import { createPluginRoutes } from '@/plugin/internal/service/webui/BE/routes/plugins'

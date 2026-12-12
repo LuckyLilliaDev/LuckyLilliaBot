@@ -18,7 +18,7 @@ export { QQOfficialBot } from './bot'
 
 export const name = 'qq-official'
 // Needs no QQ login: it runs alongside the scanned account, or without one
-export const inject = ['bots', 'timer']
+export const inject = ['bots', 'std:timer']
 
 /**
  * One QQ open platform bot per AppID, across groups, C2C and guilds.

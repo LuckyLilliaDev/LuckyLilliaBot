@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { Context, Fiber } from 'cordis'
-import TimerService from '@cordisjs/plugin-timer'
+import TimerService from '@cordisjs/timer'
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
 import PluginService, { PluginRevConflictError, PluginStatus } from '@/plugin/host'
 
@@ -28,7 +28,8 @@ const readEntries = () => JSON.parse(readFileSync(file, 'utf8')).entries
 async function boot() {
   ctx = new Context()
   await ctx.plugin(TimerService)
-  service = await ctx.plugin(PluginService, { file, roots: [pluginRoot] })
+  service = ctx.plugin(PluginService, { file, roots: [pluginRoot] })
+  await service
   return ctx.plugins
 }
 

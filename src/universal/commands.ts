@@ -224,7 +224,7 @@ export class Command implements CommandApi {
  * shadow of the instance: fields are changed in place, never reassigned.
  */
 export class CommandService extends Service implements Commands {
-  static inject = ['bots', 'timer']
+  static inject = ['bots', 'std:timer']
 
   private readonly commands: Command[] = []
   private readonly cooldowns = new Map<string, number>()
@@ -235,7 +235,7 @@ export class CommandService extends Service implements Commands {
   constructor(ctx: Context, private readonly settings: { current: CommandSettings } = { current: DEFAULT_SETTINGS }) {
     super(ctx, 'commands')
     this.home = ctx
-    ctx.mixin('commands', ['command'])
+    ctx.reflect.mixin('commands', ['command'])
     ctx.on('bot/message', (session, next) => this.handle(session, next), { prepend: true })
     ctx.on('bot/status', (bot) => {
       if (this.bots.get(bot.sid) !== bot) {

@@ -5,7 +5,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import os from 'node:os'
 import path from 'node:path'
 import { Context } from 'cordis'
-import TimerService from '@cordisjs/plugin-timer'
+import Timers from '../../src/universal/timer.ts'
 import PluginService from '../../src/plugin/host/index.ts'
 
 declare global {
@@ -44,8 +44,9 @@ writeFileSync(helloPkg, readFileSync(helloPkg, 'utf8').replace('"luckylillia-plu
 const ctx = new Context()
 const logs: string[] = []
 ctx.logger.exporter({ export: message => logs.push(`${message.name}: ${message.args.join(' ')}`) })
-await ctx.plugin(TimerService)
-const service = await ctx.plugin(PluginService, { file: path.join(outside, 'plugins.json'), roots: [pluginRoot] })
+await ctx.plugin(Timers)
+const service = ctx.plugin(PluginService, { file: path.join(outside, 'plugins.json'), roots: [pluginRoot] })
+await service
 const plugins = ctx.plugins
 const byName = (name: string) => plugins.list().find(status => status.name === name)!
 

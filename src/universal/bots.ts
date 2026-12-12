@@ -2,6 +2,7 @@ import h from '@satorijs/element'
 import { Context, Service } from 'cordis'
 import type { Bot, Bots, NeutralEvent, NeutralResource, SendOptions } from '@luckylillia-dev/plugin-sdk'
 import { applyFallbacks } from './fallback'
+import { hooksOf } from './cordis'
 import { Session } from './session'
 
 /** Where an event came from or a message goes, as far as a plugin's scope goes. A Session is one. */
@@ -165,7 +166,7 @@ class BotsService extends Service implements Bots {
 
   private hooks(name: string, place: Place): Hook[] {
     const policy = this.state.policy
-    const hooks: Hook[] = (this.ctx.events._hooks as Record<string, Hook[]>)[name] ?? []
+    const hooks: Hook[] = hooksOf(this.ctx, name)
     if (!policy) return [...hooks]
     return hooks.filter((hook) => {
       if (hook.global) return true
