@@ -12,6 +12,7 @@ import type {
 import BotsService from './bots'
 import { CommandService, DEFAULT_SETTINGS, type CommandSettings } from './commands'
 import HttpService from './http'
+import { ToolService } from './tools'
 
 // @luckylillia-dev/plugin-sdk/testing (bundled by packages/plugin-sdk/scripts/build-testing.mjs): the neutral layer as
 // the bot runs it, with a bot that only records what it is asked to send
@@ -89,6 +90,8 @@ export async function createTestApp(): Promise<TestAppApi> {
     ...DEFAULT_SETTINGS, prefixes: [...DEFAULT_SETTINGS.prefixes], owners: [], aliases: [], permissions: [],
   } }
   await ctx.plugin(CommandService, settings)
+  const tools = ctx.plugin(ToolService)
+  await tools
   return {
     ctx,
     commands: settings.current,
@@ -99,6 +102,7 @@ export async function createTestApp(): Promise<TestAppApi> {
       return bot
     },
     async dispose() {
+      await tools.dispose()
       await ctx.registry.delete(CommandService)
       await ctx.registry.delete(BotsService)
       await ctx.registry.delete(HttpService)
