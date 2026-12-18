@@ -64,7 +64,8 @@ async function onLoad() {
   installFFmpegBridge(ctx)
   const stop = installHostLifecycle(() => ctx.fiber.dispose(), error => getLogger('main').error(error))
 
-  // Awaited: until their exporters are in, log lines go nowhere (the migration below logs what it moved)
+  // Awaited: until their exporters are in, log lines go nowhere (the migration below logs what it moved).
+  // Log also provides ctx.logs, here rather than in builtin:logs so it stays up with the WebUI off
   await ctx.plugin(Log)
   await ctx.plugin(LoggerConsole, {
     // 2 = INFO, 3 = DEBUG

@@ -10,6 +10,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest'
 import { Config as LLBotConfig } from '@/common/types'
 import { DATA_DIR } from '@/common/globalVars'
 import { adapterDefaults, defaultConfig } from '@/main/config/defaultConfig'
+import Log from '@/main/log'
 import SatoriAdapter from '@/plugin/internal/adapter/satori/adapter'
 import { WebuiServer } from '@/plugin/internal/service/webui/BE/server'
 import { Dashboard } from '@/plugin/internal/tool/dashboard'
@@ -53,6 +54,7 @@ describe('service registry under the pinned cordis version', () => {
     const fibers: Record<string, Fiber> = {}
     const mount = (name: string, plugin: any, cfg?: unknown) => { fibers[name] = ctx.plugin(plugin, cfg) }
     try {
+      mount('log', Log)
       mount('timer', TimerService)
       mount('config', MockConfig)
       mount('bots', BotsService)
@@ -71,7 +73,7 @@ describe('service registry under the pinned cordis version', () => {
         expect(stuck).toEqual([])
       }, { timeout: 4_000, interval: 100 })
       for (const name of waiting) expect(fibers[name].state, name).toBe(FiberState.PENDING)
-      for (const name of ['config', 'bots', 'timer', 'database', 'model', 'satori', 'webuiServer']) {
+      for (const name of ['logs', 'config', 'bots', 'timer', 'database', 'model', 'satori', 'webuiServer']) {
         expect(ctx.get(name), name).toBeDefined()
       }
       for (const name of [
