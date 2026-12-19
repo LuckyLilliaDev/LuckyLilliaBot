@@ -17,14 +17,14 @@
 
 `Context` 连接服务、事件和生命周期。通过自己的 `ctx` 注册的监听器、指令、子插件和资源，在插件卸载时会自动撤销。模块顶层应以声明为主，避免在 `import` 阶段建立连接或启动后台任务。
 
-`ctx.plugin(plugin, config)` 用于挂载随当前插件生命周期管理的子插件。复用其他独立插件的能力时，通过服务注入访问其运行时服务，不要直接 `import` 入口去重复挂载；如需使用依赖插件在 `exports` 中公开的辅助模块或类型，先按[声明插件包依赖](#声明插件包依赖)声明后再导入。
+`ctx.use(plugin, config)` 用于挂载随当前插件生命周期管理的子插件。复用其他独立插件的能力时，通过服务注入访问其运行时服务，不要直接 `import` 入口去重复挂载；如需使用依赖插件在 `exports` 中公开的辅助模块或类型，先按[声明插件包依赖](#声明插件包依赖)声明后再导入。
 
 ### 声明服务依赖
 
-例如要访问 `ctx.bots` 和 `ctx.http`，在后端入口声明：
+例如要访问 `ctx.bots` 和 `ctx.std.http`，在后端入口声明：
 
 ```ts
-export const inject = ['bots', 'http']
+export const inject = ['bots', 'std:http']
 ```
 
 在 `package.json` 的 `llbot.service` 中填写相同的必需服务：
@@ -33,7 +33,7 @@ export const inject = ['bots', 'http']
 {
   "llbot": {
     "service": {
-      "required": ["bots", "http"],
+      "required": ["bots", "std:http"],
       "optional": ["greetings"],
       "implements": []
     }
@@ -77,7 +77,7 @@ export function watchFile(ctx: Context, filename: string) {
 }
 ```
 
-`ctx.interval(task, delay)`、`ctx.timeout(task, delay)`、`ctx.throttle()` 和 `ctx.debounce()` 由 `timer` 服务提供，会随插件自动清理。cordis 4.0.0-rc.15 中这个服务名为 `std:timer`，Bot 另以 `timer` 提供同一服务，`inject` 里写哪个都可以。
+`ctx.interval(task, delay)`、`ctx.timeout(task, delay)`、`ctx.throttle()` 和 `ctx.debounce()` 由 `std:timer` 服务提供，会随插件自动清理；使用时在 `inject` 中声明 `std:timer`。
 
 **后端不要依赖 `apply` 的返回值做清理。** cordis 会对可构造函数采用构造调用，函数声明形式的 `apply` 返回值不会作为 disposer 执行。普通插件用 `ctx.effect`，`Service` 子类可在 `[Service.init]` 返回清理函数（前端 `WebUIPlugin` 支持直接返回 cleanup）。
 
@@ -108,7 +108,7 @@ export function watchFile(ctx: Context, filename: string) {
     "dependencies": {
       "@luckylillia-dev/plugin-aiprovider": "^1.0.0"
     },
-    "service": { "required": ["bots", "ai", "http"] }
+    "service": { "required": ["bots", "ai", "std:http"] }
   }
 }
 ```

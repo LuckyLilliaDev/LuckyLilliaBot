@@ -51,7 +51,7 @@ let app: TestApp
 
 beforeEach(async () => {
   app = await createTestApp()
-  await app.ctx.plugin(plugin, { greeting: '早上好' })
+  await app.ctx.use(plugin, { greeting: '早上好' })
 })
 
 afterEach(() => app.dispose())
@@ -76,8 +76,8 @@ it('发送原生 markdown 或默认降级内容', async () => {
 
 | API | 用途 |
 |---|---|
-| `await createTestApp()` | 带 `bots`/`commands`/`http`/`timer` 的 `Context` 和临时存储 |
-| `await app.ctx.plugin(plugin, config)` | 挂载被测插件 |
+| `await createTestApp()` | 带 `bots`/`commands`/`std:http`/定时器的 `Context` 和临时存储 |
+| `await app.ctx.use(plugin, config)` | 挂载被测插件 |
 | `app.bot({ platform?, selfId?, features?, internal? })` | 注册假 Bot，默认 `test:bot` |
 | `bot.receive(content, options?)` | 模拟消息，等待处理完成并返回期间发送的元素标记 |
 | `bot.sent` | 全部发送记录，含 `channelId`/`content` |
@@ -126,6 +126,6 @@ it('等待同一用户回答', async () => {
 
 `@luckylillia-dev/plugin-sdk/testing` 不包含真实平台连接、数据库、WebUI 及完整 `PluginService`（不模拟清单扫描、插件信任、生效范围和 WebUI 消息排序）：
 
-- 依赖数据库、AI、日志（`logs`）或自定义服务时，可在 `app.ctx` 上挂载临时服务或 mock，如 `app.ctx.provide('logs', { recent: () => [] })`；HTTP 默认真实出网，需隔离时可拦截 `http/fetch-init`、起本地服务或 mock `http`。
+- 依赖数据库、AI、日志（`logs`）或自定义服务时，可在 `app.ctx` 上挂载临时服务或 mock，如 `app.ctx.provide('logs', { recent: () => [] })`；HTTP 默认真实出网，需隔离时可拦截 `http/fetch`、起本地服务或 mock `std:http`。
 - `bot.sent` 记录的是经过 `bot/before-send` 和默认降级后的元素标记。
 - 前端界面的验证方式见[在宿主中验证](webui.md#在宿主中验证)。

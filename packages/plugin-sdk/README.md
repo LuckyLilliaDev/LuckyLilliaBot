@@ -29,7 +29,7 @@ npm install -D @luckylillia-dev/plugin-sdk
 import { Context, Schema } from '@luckylillia-dev/plugin-sdk'
 
 export const name = 'hello'
-export const inject = ['timer']
+export const inject = ['std:timer']
 
 export interface Config {
   text: string

@@ -2,7 +2,7 @@
   "name": "@luckylillia-dev/plugin-proxy",
   "version": "1.0.0",
   "type": "module",
-  "description": "HTTP / SOCKS5 proxy for plugin requests via ctx.http; bot login and media transfers connect directly",
+  "description": "HTTP / SOCKS5 proxy for plugin requests via ctx.std.http; bot login and media transfers connect directly",
   "main": "./lib/index.js",
   "files": [
     "lib"
@@ -27,8 +27,8 @@
     "category": "service",
     "icon": "globe",
     "description": {
-      "zh": "为插件网络请求（ctx.http）提供 HTTP / SOCKS5 代理；Bot 登录与媒体收发保持直连",
-      "en": "HTTP / SOCKS5 proxy for plugin requests via ctx.http; bot login and media transfers connect directly"
+      "zh": "为插件网络请求（ctx.std.http）提供 HTTP / SOCKS5 代理；Bot 登录与媒体收发保持直连",
+      "en": "HTTP / SOCKS5 proxy for plugin requests via ctx.std.http; bot login and media transfers connect directly"
     },
     "title": "代理",
     "builtin": {

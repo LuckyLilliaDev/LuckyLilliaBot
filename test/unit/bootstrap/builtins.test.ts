@@ -3,7 +3,8 @@ import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { Context, Fiber, Service } from 'cordis'
-import Timers from '@/universal/timer'
+import Http from '@cordisjs/http'
+import TimerService from '@cordisjs/timer'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { WebSocket } from 'ws'
 import { Config as LLBotConfig } from '@/common/types'
@@ -13,7 +14,6 @@ import Log from '@/main/log'
 import { deepMerge } from '@/common/utils/misc'
 import { builtinPlugins } from '@/plugin/internal'
 import BotsService from '@/universal/bots'
-import HttpService from '@/universal/http'
 import PluginService, { PluginForbiddenError } from '@/plugin/host'
 
 // Both the plugin database and shared package registry use an isolated temporary environment.
@@ -79,12 +79,12 @@ describe('builtin plugins', () => {
 
     const ctx = new Context()
     // As main.ts mounts them; Log provides ctx.logs, which builtin:logs injects
-    for (const plugin of [Log, Timers, HttpService, MockConfig, BotsService]) {
-      const f = ctx.plugin(plugin)
+    for (const plugin of [Log, TimerService, Http, MockConfig, BotsService]) {
+      const f = ctx.use(plugin)
       mounted.push(f)
       await f
     }
-    const ps = ctx.plugin(PluginService, { file, roots: [], resolver: false, builtins: builtinPlugins })
+    const ps = ctx.use(PluginService, { file, roots: [], resolver: false, builtins: builtinPlugins })
     mounted.push(ps)
     await ps
 
@@ -152,11 +152,11 @@ describe('builtin plugins', () => {
       return new Response('{}', { status: 503 })
     }))
     const ctx = new Context()
-    const timer = ctx.plugin(Timers)
+    const timer = ctx.use(TimerService)
     await timer
-    const bots = ctx.plugin(BotsService)
+    const bots = ctx.use(BotsService)
     const builtins = builtinPlugins.filter(builtin => builtin.name === 'builtin:qq-official')
-    const service = ctx.plugin(PluginService, { file: path.join(tmp, 'qq-official.json'), roots: [], resolver: false, builtins })
+    const service = ctx.use(PluginService, { file: path.join(tmp, 'qq-official.json'), roots: [], resolver: false, builtins })
     await service
     try {
       const [enabled] = ctx.plugins.list()

@@ -24,7 +24,7 @@ const plugin = (apply: (ctx: Context) => void) => ({ inject: ['tools'], apply })
 
 beforeEach(async () => {
   ctx = new Context()
-  service = ctx.plugin(ToolService)
+  service = ctx.use(ToolService)
   await service
 })
 
@@ -76,7 +76,7 @@ describe('the tools service', () => {
   })
 
   it('removes the tools of a plugin when it stops', async () => {
-    const fiber = await ctx.plugin(plugin((ctx) => {
+    const fiber = await ctx.use(plugin((ctx) => {
       ctx.tool(echo('mine'))
       ctx.tools.register(echo('also_mine'))
     }))
@@ -148,9 +148,9 @@ describe('builtin:tools', () => {
     expect(builtin.config).toBeUndefined()
 
     const app = new Context()
-    const fiber = await app.plugin(ToolsPlugin)
+    const fiber = await app.use(ToolsPlugin)
     expect(app.get('tools')).toBeDefined()
-    await app.plugin(plugin(ctx => ctx.tool(echo('from_plugin'))))
+    await app.use(plugin(ctx => ctx.tool(echo('from_plugin'))))
     expect(app.tools.list().map(tool => tool.name)).toEqual(['from_plugin'])
     await fiber.dispose()
     expect(app.get('tools')).toBeUndefined()

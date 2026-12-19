@@ -21,7 +21,7 @@ import { version } from '../version'
 import { getPluginDirs, isPluginHmr } from '@/common/utils/environment'
 import { formatHex, setConfigLogLevel, getLogLevel, bindLoggerFactory, getLogger } from '@/common/logger'
 import LoggerConsole from '@cordisjs/logger-console'
-import Timers from '@/universal/timer'
+import TimerService from '@cordisjs/timer'
 import ConfigService from './config'
 import { liftBuiltinSettings, migrateToInstances, renameNativeQQSettings, migrateExtractedPlugins, migrateNTQQMessaging, migrateRenamedPackages, migrateWebuiToken } from './config/migrate'
 import { lockInstance } from './instanceLock'
@@ -29,7 +29,7 @@ import { currentInstance, InstanceChoice } from '@/common/instance'
 import { configPaths } from '@/common/configPaths'
 import PluginService from '../plugin/host'
 import BotsService from '../universal/bots'
-import HttpService from '../universal/http'
+import Http from '@cordisjs/http'
 import { builtinPlugins } from '../plugin/internal'
 import { installFFmpegBridge } from '@/common/utils/ffmpeg'
 import * as CoreUpdate from './coreUpdate'
@@ -68,8 +68,8 @@ async function onLoad() {
 
   // Awaited: until their exporters are in, log lines go nowhere (the migration below logs what it moved).
   // Log also provides ctx.logs, here rather than in builtin:logs so it stays up with the WebUI off
-  const log = await ctx.plugin(Log)
-  const consoleExporter = await ctx.plugin(LoggerConsole, {
+  const log = await ctx.use(Log)
+  const consoleExporter = await ctx.use(LoggerConsole, {
     // 2 = INFO, 3 = DEBUG
     levels: {
       default: getLogLevel()
@@ -116,14 +116,14 @@ async function onLoad() {
     process.exit(1)
   }
   ctx.logger('main').info(`实例 ${instance.name}（${instance.reason}），配置在 ${configPaths.instance()}`)
-  // PluginService injects std:timer. Cordis await() returns immediately for a PENDING fiber, so make this dependency
-  // active before mounting it; startup --plugin actions must wait for its scan and shared-directory registration.
-  await ctx.plugin(Timers)
-  ctx.plugin(HttpService)
-  ctx.plugin(ConfigService)
-  ctx.plugin(BotsService)
+  // PluginService injects std:timer. Cordis settles a PENDING fiber immediately, so make this dependency active
+  // before mounting it; startup --plugin actions must wait for its scan and shared-directory registration.
+  await ctx.use(TimerService)
+  await ctx.use(Http)
+  ctx.use(ConfigService)
+  ctx.use(BotsService)
   // Builtins and optional npm protocol/adapter packages share the same entry lifecycle.
-  const plugins = ctx.plugin(PluginService, {
+  const plugins = ctx.use(PluginService, {
     file: configPaths.plugins(),
     dataDir: configPaths.pluginData(),
     hostDataDir: configPaths.sharedPluginData(),
@@ -133,7 +133,7 @@ async function onLoad() {
     trust: true,
   })
   // Reads the market's npm registries; waits for the plugin service like the builtins do
-  ctx.plugin(CoreUpdate)
+  ctx.use(CoreUpdate)
 
   // The settings are the instance's, fixed at startup: applied now and watched from here on
   ctx.inject(['config'], (ctx) => {

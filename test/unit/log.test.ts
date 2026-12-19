@@ -1,7 +1,7 @@
 import { Context, type Message } from 'cordis'
 import { appendFile } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { getLogLevel, isDebugEnabled, setConfigLogLevel } from '@/common/logger'
+import { formatHex, getLogLevel, isDebugEnabled, setConfigLogLevel } from '@/common/logger'
 
 vi.mock('@/main/logFiles', () => ({ logFilename: () => 'test.log', pruneOldLogs: vi.fn(async () => []) }))
 vi.mock('node:fs', async original => ({ ...await original<object>(), appendFile: vi.fn(), stat: vi.fn() }))
@@ -14,6 +14,7 @@ beforeEach(() => {
   setConfigLogLevel('info')
   ctx = new Context()
   exporter = new Log(ctx)
+  formatHex(exporter)
   exporter.exportFile = false
 })
 afterEach(async () => {
@@ -29,7 +30,7 @@ describe('WebUI log records', () => {
     const listener = vi.fn()
     ctx.on('llob/log', listener)
     exporter.exportFile = true
-    await ctx.plugin({ name: 'protocol-worker', apply(child) { child.logger('qq-official').info('已上线: %s', 'Bot') } })
+    await ctx.use({ name: 'protocol-worker', apply(child) { child.logger('qq-official').info('已上线: %s', 'Bot') } })
     const record = exporter.records.at(-1)!
     expect(record).toMatchObject({ source: 'qq-official', plugin: owner, type: 'info', content: '已上线: Bot' })
     expect(logSource).toHaveBeenCalledWith(expect.objectContaining({ name: 'protocol-worker' }))

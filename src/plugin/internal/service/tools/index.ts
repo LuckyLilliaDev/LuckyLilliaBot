@@ -8,5 +8,5 @@ export const name = 'tools'
  * to list and run. It has no settings; running a call, and who may, is up to the caller.
  */
 export function apply(ctx: Context) {
-  ctx.plugin(ToolService)
+  ctx.use(ToolService)
 }

@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { Context, type Fiber, type LoggerType, type Message } from 'cordis'
-import Timers from '@/universal/timer'
+import TimerService from '@cordisjs/timer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { LogRecord } from '@luckylillia-dev/plugin-sdk'
 import PluginService from '@/plugin/host'
@@ -150,12 +150,12 @@ describe('ctx.logs on the host', () => {
     ].join('\n'))
     // As main.ts starts the host, with no builtins at all: no WebUI
     ctx = new Context()
-    for (const p of [Log, Timers]) {
-      const f = ctx.plugin(p)
+    for (const p of [Log, TimerService]) {
+      const f = ctx.use(p)
       fibers.push(f)
       await f
     }
-    const ps = ctx.plugin(PluginService, { file: path.join(tmp, 'plugins.json'), roots: [root], resolver: false, trust: true })
+    const ps = ctx.use(PluginService, { file: path.join(tmp, 'plugins.json'), roots: [root], resolver: false, trust: true })
     fibers.push(ps)
     await ps
     expect(ctx.get('webuiServer')).toBeUndefined()
