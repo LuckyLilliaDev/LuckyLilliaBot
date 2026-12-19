@@ -1,4 +1,4 @@
-import { createServer, IncomingHttpHeaders, Server } from 'node:http'
+import { createServer, IncomingHttpHeaders, request as httpRequest, Server } from 'node:http'
 import { AddressInfo, connect, Socket } from 'node:net'
 
 export interface FakeCall {
@@ -88,15 +88,32 @@ export interface Tunnel {
 }
 
 /**
- * An HTTP proxy that tunnels CONNECT requests, as undici's ProxyAgent sends them for http and https alike. Every tunnel
- * ends at 127.0.0.1, so tests can name a host only the proxy reaches (`ai.invalid`): the address set in the builtin
- * proxy skips local ones.
+ * An HTTP proxy as undici's ProxyAgent uses it: a CONNECT tunnel for https, and for http the request itself, which
+ * undici 8 sends on to the proxy instead of tunneling it. Every request ends at 127.0.0.1, so tests can name a
+ * host only the proxy reaches (`ai.invalid`): the address set in the builtin proxy skips local ones.
  */
 export async function startConnectProxy() {
   const tunnels: Tunnel[] = []
-  const server = createServer((_request, response) => {
-    response.writeHead(405)
-    response.end()
+  const server = createServer((request, response) => {
+    // `GET http://host:port/path HTTP/1.1`
+    if (!/^http:\/\//.test(request.url ?? '')) {
+      response.writeHead(405)
+      response.end()
+      return
+    }
+    const target = new URL(request.url!)
+    tunnels.push({ target: target.host, authorization: request.headers['proxy-authorization'] })
+    const { connection, ...headers } = request.headers
+    void connection
+    const forwarded = {
+      host: '127.0.0.1', port: target.port || 80, method: request.method, path: target.pathname + target.search, headers,
+    }
+    const upstream = httpRequest(forwarded, (answer) => {
+      response.writeHead(answer.statusCode ?? 502, answer.statusMessage, answer.headers)
+      answer.pipe(response)
+    })
+    upstream.on('error', () => response.destroy())
+    request.pipe(upstream)
   })
   server.on('connect', (request, client: Socket, head: Buffer) => {
     tunnels.push({ target: request.url!, authorization: request.headers['proxy-authorization'] })

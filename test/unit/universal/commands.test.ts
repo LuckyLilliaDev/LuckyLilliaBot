@@ -1,6 +1,6 @@
 import h from '@satorijs/element'
 import { Context } from 'cordis'
-import TimerService from '@cordisjs/plugin-timer'
+import TimerService from '@cordisjs/timer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Bot, NeutralEvent, Universal } from '@luckylillia-dev/plugin-sdk'
 import BotsService from '@/universal/bots'
@@ -81,7 +81,8 @@ describe('commands', () => {
     const plugin = { inject: ['commands'], apply: (ctx: Context) => {
       ctx.command('hello').alias('hi').action(() => 'hello')
     } }
-    const first = await ctx.plugin(plugin)
+    const first = ctx.plugin(plugin)
+    await first
     owners.set(first.ctx.fiber, 'greeting')
     settings.current = { ...settings.current, aliases: [{ owner: 'greeting', command: 'hello', aliases: ['hey', '你好'] }] }
     await say('/hey')
@@ -100,7 +101,8 @@ describe('commands', () => {
     await say('/welcome')
     expect(sent).toHaveLength(3)
     expect(ctx.commands.list()).toEqual([])
-    const second = await ctx.plugin(plugin)
+    const second = ctx.plugin(plugin)
+    await second
     owners.set(second.ctx.fiber, 'greeting')
     await say('/welcome')
     expect(sent).toHaveLength(4)
@@ -116,9 +118,10 @@ describe('commands', () => {
       failed: () => {},
     })
     for (const owner of ['g1', 'g2']) {
-      const fiber = await ctx.plugin({ inject: ['commands'], apply: (ctx: Context) => {
+      const fiber = ctx.plugin({ inject: ['commands'], apply: (ctx: Context) => {
         ctx.command('sign').alias(`default-${owner}`).action(() => owner)
       } })
+      await fiber
       owners.set(fiber.ctx.fiber, owner)
     }
     settings.current = { ...settings.current, aliases: [
@@ -336,9 +339,10 @@ describe('commands', () => {
     const failures: string[] = []
     const owners = new WeakMap<object, string>()
     ctx.bots.usePolicy({ owner: ctx => owners.get(ctx.fiber), accepts: () => true, rank: () => undefined, failed: (owner, e) => failures.push(`${owner}: ${(e as Error).message}`) })
-    const fiber = await ctx.plugin({ inject: ['commands'], apply: (ctx: Context) => {
+    const fiber = ctx.plugin({ inject: ['commands'], apply: (ctx: Context) => {
       ctx.command('boom').action(() => { throw new Error('kaboom') })
     } })
+    await fiber
     owners.set(fiber.ctx.fiber, 'broken')
     await say('boom')
     expect(sent).toEqual(['执行指令时出错了。'])
@@ -354,9 +358,10 @@ describe('commands', () => {
       failed: () => {},
     })
     for (const [name, reply] of [['g1', 'from g1'], ['others', 'from others']]) {
-      const fiber = await ctx.plugin({ inject: ['commands'], apply: (ctx: Context) => {
+      const fiber = ctx.plugin({ inject: ['commands'], apply: (ctx: Context) => {
         ctx.command('sign').action(() => reply)
       } })
+      await fiber
       owners.set(fiber.ctx.fiber, name)
     }
     await say('sign')
@@ -369,9 +374,10 @@ describe('commands', () => {
   })
 
   it('drops the commands of a plugin with it', async () => {
-    const fiber = await ctx.plugin({ inject: ['commands'], apply: (ctx: Context) => {
+    const fiber = ctx.plugin({ inject: ['commands'], apply: (ctx: Context) => {
       ctx.command('temp').action(() => 'here')
     } })
+    await fiber
     await say('temp')
     await fiber.dispose()
     await say('temp')
@@ -385,7 +391,8 @@ describe('commands', () => {
     const menuBot: Bot = { ...bot, sid: 'test:A', updateCommands: async (commands: Universal.Command[]) => void menus.push(commands.map(c => c.name)) }
     ctx.command('sign', '签到').action(() => {})
     ctx.command('secret', '', { hidden: true }).action(() => {})
-    const protocol = await ctx.plugin({ inject: ['bots'], apply: (ctx: Context) => { ctx.bots.register(menuBot) } })
+    const protocol = ctx.plugin({ inject: ['bots'], apply: (ctx: Context) => { ctx.bots.register(menuBot) } })
+    await protocol
     expect(menus).toEqual([['sign']])
     ctx.command('rank').action(() => {})
     await vi.advanceTimersByTimeAsync(2_000)
@@ -401,19 +408,22 @@ describe('commands', () => {
     const updateCommands = vi.fn(async (_commands: Universal.Command[]) => {})
     bot = { ...bot, platform: 'qq', sid: 'qq:B', updateCommands }
     ctx.command('sign', '签到').alias('签到').action(() => 'signed')
-    const protocol = await ctx.plugin({ inject: ['bots'], apply: (ctx: Context) => { ctx.bots.register(bot) } })
+    const protocol = ctx.plugin({ inject: ['bots'], apply: (ctx: Context) => { ctx.bots.register(bot) } })
+    await protocol
     expect(updateCommands).not.toHaveBeenCalled()
     await say('/签到')
     expect(sent).toEqual(['signed'])
 
-    const plugin = await ctx.plugin({ inject: ['commands'], apply: (ctx: Context) => {
+    const plugin = ctx.plugin({ inject: ['commands'], apply: (ctx: Context) => {
       ctx.command('rank').action(() => 'ranked')
     } })
+    await plugin
     await vi.advanceTimersByTimeAsync(2_000)
     await plugin.dispose()
     await vi.advanceTimersByTimeAsync(2_000)
     await protocol.dispose()
-    const reconnected = await ctx.plugin({ inject: ['bots'], apply: (ctx: Context) => { ctx.bots.register(bot) } })
+    const reconnected = ctx.plugin({ inject: ['bots'], apply: (ctx: Context) => { ctx.bots.register(bot) } })
+    await reconnected
     await vi.advanceTimersByTimeAsync(2_000)
     expect(updateCommands).not.toHaveBeenCalled()
     await reconnected.dispose()
@@ -423,13 +433,15 @@ describe('commands', () => {
     ctx.command('sign', '签到').action(() => {})
     const oldMenu = vi.fn(async (_commands: Universal.Command[]) => {})
     const oldBot: Bot = { ...bot, updateCommands: oldMenu }
-    const oldProtocol = await ctx.plugin({ inject: ['bots'], apply: (ctx: Context) => { ctx.bots.register(oldBot) } })
+    const oldProtocol = ctx.plugin({ inject: ['bots'], apply: (ctx: Context) => { ctx.bots.register(oldBot) } })
+    await oldProtocol
     expect(oldMenu).toHaveBeenCalledOnce()
     await oldProtocol.dispose()
     expect(oldMenu).toHaveBeenCalledOnce()
     const newMenu = vi.fn(async (_commands: Universal.Command[]) => {})
     const newBot: Bot = { ...bot, updateCommands: newMenu }
-    const newProtocol = await ctx.plugin({ inject: ['bots'], apply: (ctx: Context) => { ctx.bots.register(newBot) } })
+    const newProtocol = ctx.plugin({ inject: ['bots'], apply: (ctx: Context) => { ctx.bots.register(newBot) } })
+    await newProtocol
     expect(newMenu).toHaveBeenCalledOnce()
     expect(newMenu.mock.calls[0][0].map(command => command.name)).toEqual(['sign'])
     await newProtocol.dispose()
@@ -474,16 +486,20 @@ describe('command alias settings', () => {
 
   it('applies an actual plugin config update without restarting the command service or dependent plugins', async () => {
     const root = new Context()
-    const timer = await root.plugin(TimerService)
-    const bots = await root.plugin(BotsService)
-    const service = await root.plugin(CommandsPlugin, { ...DEFAULT_SETTINGS })
+    const timer = root.plugin(TimerService)
+    await timer
+    const bots = root.plugin(BotsService)
+    await bots
+    const service = root.plugin(CommandsPlugin, { ...DEFAULT_SETTINGS })
+    await service
     const starts = vi.fn()
     const stops = vi.fn()
-    const commandPlugin = await root.plugin({ inject: ['commands'], apply(ctx: Context) {
+    const commandPlugin = root.plugin({ inject: ['commands'], apply(ctx: Context) {
       starts()
       ctx.on('dispose', stops)
       ctx.command('hello').alias('hi').action(() => 'hello')
     } })
+    await commandPlugin
     try {
       await service.update({ ...DEFAULT_SETTINGS, aliases: [{ owner: '', command: 'hello', aliases: ['hey', '问好'] }] })
       await root.bots.dispatch(bot, message('/hey'))

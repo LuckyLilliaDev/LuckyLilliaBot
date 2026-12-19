@@ -67,6 +67,11 @@ describe('WebUI log records', () => {
     expect(exporter.records).toHaveLength(10)
   })
 
+  it('prints a Buffer given to %h as hex', () => {
+    ctx.logger('bytes').info('received %h', Buffer.from('00ff10', 'hex'))
+    expect(exporter.records.at(-1)).toMatchObject({ content: 'received 00ff10' })
+  })
+
   it.each([undefined, 'invalid', 'constructor'])('falls back to Info for invalid level %s', level => {
     setConfigLogLevel('error')
     setConfigLogLevel(level)

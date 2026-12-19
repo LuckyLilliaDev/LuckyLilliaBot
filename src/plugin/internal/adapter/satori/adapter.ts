@@ -6,7 +6,8 @@ import { SatoriServer } from './server'
 import { adapterName, featuresOf, toWire } from './wire'
 import { ObjectToSnake } from 'ts-case-convert'
 
-type WireEvent = ObjectToSnake<Universal.Event> & { id: number }
+/** ts-case-convert folds the protocol's legacy `_type` field into `type`, which would make the type optional */
+type WireEvent = ObjectToSnake<Omit<Universal.Event, '_type'>> & { id: number }
 
 /**
  * The bots of the neutral layer (ctx.bots), every one of them, as Satori logins: events from bot/session, API calls

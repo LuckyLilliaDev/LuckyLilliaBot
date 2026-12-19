@@ -41,7 +41,7 @@ export function createConfigRoutes(ctx: Context): Hono {
     if (behindGateway()) {
       return c.json({ success: false, message: '密码由实例管理器统一管理' }, 403)
     }
-    const { token } = await c.req.json()
+    const { token } = await c.req.json<{ token?: string }>()
     if (!token) {
       return c.json({ success: false, message: 'Token不能为空' }, 400)
     }

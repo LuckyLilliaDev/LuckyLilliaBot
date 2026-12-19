@@ -1,5 +1,5 @@
 import { Context } from 'cordis'
-import TimerService from '@cordisjs/plugin-timer'
+import TimerService from '@cordisjs/timer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, apiBase, CredentialError, QQOfficialApi } from '@/plugin/internal/protocol/qq-official/api'
 

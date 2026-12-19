@@ -6,7 +6,7 @@ import { noop, Time } from 'cosmokit'
 import { Exporter, Message } from 'cordis'
 import { inspect } from 'node:util'
 import type { LogQuery, LogRecord, Logs } from '@luckylillia-dev/plugin-sdk'
-import { getLogLevel } from '@/common/logger'
+import { formatHex, getLogLevel } from '@/common/logger'
 import { logFilename, pruneOldLogs } from './logFiles'
 
 const MAX_FILE_SIZE = 5 * 1024 * 1024
@@ -74,6 +74,7 @@ export default class Log implements Exporter {
       o: inspectFormatter,
       O: inspectFormatter,
     }
+    formatHex(this)
 
     stat(this.currentFile, (err, stats) => {
       if (!err && stats) {

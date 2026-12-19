@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Context, Fiber } from 'cordis'
-import TimerService from '@cordisjs/plugin-timer'
+import TimerService from '@cordisjs/timer'
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
 import PluginService, { BuiltinPlugin, PluginStatus } from '@/plugin/host'
 import { dataKey } from '@/plugin/host/storage'
@@ -45,13 +45,14 @@ const recordSharedDir = (label: string) => `
 async function boot(options: { builtins?: BuiltinPlugin[]; storage?: boolean; hostDataDir?: string } = {}) {
   ctx = new Context()
   await ctx.plugin(TimerService)
-  service = await ctx.plugin(PluginService, {
+  service = ctx.plugin(PluginService, {
     file: path.join(caseDir, 'plugins.json'),
     roots: [pluginRoot],
     builtins: options.builtins,
     dataDir: options.storage === false ? undefined : dataDir,
     hostDataDir: options.hostDataDir,
   })
+  await service
   return ctx.plugins
 }
 

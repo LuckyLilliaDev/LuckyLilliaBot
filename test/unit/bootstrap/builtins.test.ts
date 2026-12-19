@@ -3,7 +3,7 @@ import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { Context, Fiber, Service } from 'cordis'
-import TimerService from '@cordisjs/plugin-timer'
+import Timers from '@/universal/timer'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { WebSocket } from 'ws'
 import { Config as LLBotConfig } from '@/common/types'
@@ -79,8 +79,14 @@ describe('builtin plugins', () => {
 
     const ctx = new Context()
     // As main.ts mounts them; Log provides ctx.logs, which builtin:logs injects
-    for (const plugin of [Log, TimerService, HttpService, MockConfig, BotsService]) mounted.push(await ctx.plugin(plugin))
-    mounted.push(await ctx.plugin(PluginService, { file, roots: [], resolver: false, builtins: builtinPlugins }))
+    for (const plugin of [Log, Timers, HttpService, MockConfig, BotsService]) {
+      const f = ctx.plugin(plugin)
+      mounted.push(f)
+      await f
+    }
+    const ps = ctx.plugin(PluginService, { file, roots: [], resolver: false, builtins: builtinPlugins })
+    mounted.push(ps)
+    await ps
 
     const id = (name: string) => ctx.plugins.list().find(status => status.name === name)!.id
     const states = () => Object.fromEntries(ctx.plugins.list().map(status => [status.name, status.state]))
@@ -146,10 +152,12 @@ describe('builtin plugins', () => {
       return new Response('{}', { status: 503 })
     }))
     const ctx = new Context()
-    const timer = await ctx.plugin(TimerService)
-    const bots = await ctx.plugin(BotsService)
+    const timer = ctx.plugin(Timers)
+    await timer
+    const bots = ctx.plugin(BotsService)
     const builtins = builtinPlugins.filter(builtin => builtin.name === 'builtin:qq-official')
-    const service = await ctx.plugin(PluginService, { file: path.join(tmp, 'qq-official.json'), roots: [], resolver: false, builtins })
+    const service = ctx.plugin(PluginService, { file: path.join(tmp, 'qq-official.json'), roots: [], resolver: false, builtins })
+    await service
     try {
       const [enabled] = ctx.plugins.list()
       const id = enabled.id

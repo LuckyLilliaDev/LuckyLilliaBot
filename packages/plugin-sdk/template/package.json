@@ -20,11 +20,11 @@
     "@luckylillia-dev/plugin-sdk": "^{{sdk}}"
   },
   "devDependencies": {
-    "@cordisjs/plugin-timer": "^1.1.4",
+    "@cordisjs/timer": "^2.0.0-rc.1",
     "@luckylillia-dev/plugin-sdk": "^{{sdk}}",
     "@satorijs/element": "^3.2.0",
     "@satorijs/protocol": "^1.7.0",
-    "cordis": "4.0.0-rc.11",
+    "cordis": "4.0.0-rc.15",
     "schemastery": "^3.18.0",
     "typescript": "^7.0.2",
     "vitest": "^4.1.11"

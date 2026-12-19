@@ -3,9 +3,10 @@ import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Context, Fiber, FiberState, Service } from 'cordis'
-import Database from '@cordisjs/plugin-database'
-import SQLiteDriver from '@cordisjs/plugin-database-sqlite'
-import TimerService from '@cordisjs/plugin-timer'
+import Database from '@cordisjs/database'
+import SQLiteDriver from '@cordisjs/database-sqlite'
+import Fs from '@cordisjs/fs'
+import NodeFs from '@cordisjs/fs-node'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { Config as LLBotConfig } from '@/common/types'
 import { DATA_DIR } from '@/common/globalVars'
@@ -16,6 +17,7 @@ import { WebuiServer } from '@/plugin/internal/service/webui/BE/server'
 import { Dashboard } from '@/plugin/internal/tool/dashboard'
 import { Logs } from '@/plugin/internal/tool/logs'
 import BotsService from '@/universal/bots'
+import Timers from '@/universal/timer'
 
 // These host services write sqlite and temporary files, so never use a real instance directory.
 vi.mock('@/common/globalVars', async () => {
@@ -55,9 +57,12 @@ describe('service registry under the pinned cordis version', () => {
     const mount = (name: string, plugin: any, cfg?: unknown) => { fibers[name] = ctx.plugin(plugin, cfg) }
     try {
       mount('log', Log)
-      mount('timer', TimerService)
+      mount('timers', Timers)
       mount('config', MockConfig)
       mount('bots', BotsService)
+      // What the database builtin mounts: the SQLite driver resolves its file through std:fs
+      mount('fs', Fs)
+      mount('nodeFs', NodeFs)
       mount('database', Database)
       mount('sqlite', SQLiteDriver, { path: pathToFileURL(path.join(dbDir, 'registry.db')).href })
       mount('satori', SatoriAdapter, { ...adapterDefaults.satori, enable: false })
@@ -73,7 +78,7 @@ describe('service registry under the pinned cordis version', () => {
         expect(stuck).toEqual([])
       }, { timeout: 4_000, interval: 100 })
       for (const name of waiting) expect(fibers[name].state, name).toBe(FiberState.PENDING)
-      for (const name of ['logs', 'config', 'bots', 'timer', 'database', 'model', 'satori', 'webuiServer']) {
+      for (const name of ['logs', 'config', 'bots', 'std:timer', 'timer', 'database', 'model', 'satori', 'webuiServer']) {
         expect(ctx.get(name), name).toBeDefined()
       }
       for (const name of [

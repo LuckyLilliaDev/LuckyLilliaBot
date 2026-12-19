@@ -2,11 +2,11 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { realpath } from 'node:fs/promises'
 import path from 'node:path'
 import { Context, Fiber, type Message, Service } from 'cordis'
-import TimerService from '@cordisjs/plugin-timer'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Schema from 'schemastery'
 import type { Bot, NeutralEvent } from '@luckylillia-dev/plugin-sdk'
 import BotsService from '@/universal/bots'
+import Timers from '@/universal/timer'
 import PluginService, {
   BuiltinConfig, BuiltinPlugin, PluginForbiddenError, PluginNotFoundError, PluginRevConflictError, PluginStatus,
   PluginTrustRequiredError, SECRET_MASK,
@@ -48,9 +48,10 @@ let service: Fiber | undefined
 
 async function boot(builtins?: BuiltinPlugin[]) {
   ctx = new Context()
-  // A fiber awaited while still pending resolves at once, so let timer come up first
-  await ctx.plugin(TimerService)
-  service = await ctx.plugin(PluginService, { file, roots: [pluginRoot], builtins })
+  // A fiber awaited while still pending resolves at once, so let the timers come up first
+  await ctx.plugin(Timers)
+  service = ctx.plugin(PluginService, { file, roots: [pluginRoot], builtins })
+  await service
   return ctx.plugins
 }
 
@@ -300,7 +301,7 @@ describe('PluginService', () => {
     // the routes plugin's context. The entry must still belong to the plugin service, not to the caller.
     await boot()
     const { id } = byName('alpha')
-    const caller = await ctx.plugin({
+    const caller = ctx.plugin({
       inject: ['plugins'],
       apply(callerCtx: Context) {
         callerCtx.effect(() => {
@@ -309,6 +310,7 @@ describe('PluginService', () => {
         })
       },
     })
+    await caller
     await expect.poll(() => byName('alpha').state).toBe('active')
 
     await caller.dispose()
@@ -1023,8 +1025,9 @@ describe('PluginService details', () => {
 describe('trust in third-party packages', () => {
   async function bootTrusting() {
     ctx = new Context()
-    await ctx.plugin(TimerService)
-    service = await ctx.plugin(PluginService, { file, roots: [pluginRoot], trust: true })
+    await ctx.plugin(Timers)
+    service = ctx.plugin(PluginService, { file, roots: [pluginRoot], trust: true })
+    await service
   }
 
   it('starts one only once the user trusted it, and remembers that', async () => {
@@ -1077,9 +1080,9 @@ describe('where and in which order plugins take messages', () => {
   async function bootWithBots() {
     writeFileSync(file, JSON.stringify({ version: 1, entries: [{ id: 'e0000001', name: 'one' }, { id: 'e0000002', name: 'two' }] }))
     ctx = new Context()
-    await ctx.plugin(TimerService)
+    await ctx.plugin(Timers)
     await ctx.plugin(BotsService)
-    service = await ctx.plugin(PluginService, { file, roots: [pluginRoot] })
+    service = ctx.plugin(PluginService, { file, roots: [pluginRoot] })
     await vi.waitFor(() => expect([byName('one').state, byName('two').state]).toEqual(['active', 'active']))
   }
 

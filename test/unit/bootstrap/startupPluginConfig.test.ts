@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { Context } from 'cordis'
-import TimerService from '@cordisjs/plugin-timer'
+import TimerService from '@cordisjs/timer'
 import Schema from 'schemastery'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import PluginService, { type BuiltinPlugin } from '@/plugin/host'
