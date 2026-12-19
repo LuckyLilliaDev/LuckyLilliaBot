@@ -45,18 +45,50 @@ jobs:
           node-version: 24
           registry-url: 'https://registry.npmjs.org'
 
+      - name: Check tag against version and changelog
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          node --input-type=module -e '
+            import fs from "node:fs";
+            import { version } from "./src/version.ts";
+
+            const refName = process.env.GITHUB_REF_NAME || "";
+            const expectedTag = `v${version}`;
+            if (refName !== expectedTag) {
+              console.error(`Tag ${refName} does not match src/version.ts (${version})`);
+              process.exit(1);
+            }
+
+            const distPkg = JSON.parse(fs.readFileSync("package-dist.json", "utf8"));
+            if (distPkg.version !== version) {
+              console.error(`package-dist.json version (${distPkg.version}) does not match src/version.ts (${version})`);
+              process.exit(1);
+            }
+
+            const changelog = fs.readFileSync("docs/更新日志.txt", "utf8").replace(/^\uFEFF/, "");
+            const firstSection = changelog.split("=================")[0] || "";
+            const lines = firstSection.split(/\r?\n/);
+            const header = (lines[0] || "").trim().replace(/^[vV]/, "");
+            if (header !== version) {
+              console.error(`docs/更新日志.txt top entry (${lines[0]?.trim() || "<empty>"}) does not match version ${version}`);
+              process.exit(1);
+            }
+
+            const body = lines.slice(2).join("\n").trim();
+            if (!body) {
+              console.error(`docs/更新日志.txt top entry for ${version} has an empty release body`);
+              process.exit(1);
+            }
+          '
+
       - name: Install dependencies
         run: |
-          export ELECTRON_SKIP_BINARY_DOWNLOAD=1
           corepack enable
-          yarn install --no-immutable
-          cd src/plugin/internal/service/webui/FE
-          npm install
+          yarn install --immutable
 
       - name: Build
         run: |
           yarn build
-          yarn build-webui
 
       - name: Compress dist
         run: |
@@ -71,11 +103,18 @@ jobs:
           mkdir luckylillia-cli-win-x64
           cd luckylillia-cli-win-x64
           mkdir -p bin/llbot
-          cp ../dist/使用说明.txt ./
           cp ../dist/更新日志.txt ./
           cp -r ../dist/* bin/llbot/
-          wget https://github.com/LLOneBot/exe/releases/latest/download/node.exe -O bin/llbot/node.exe
-          cp ../script/start-native.cmd ./start.cmd
+          wget https://github.com/LuckyLilliaDev/LuckyLillia.CLI/releases/latest/download/LuckyLillia-win-x64.zip
+          unzip -o LuckyLillia-win-x64.zip
+          rm LuckyLillia-win-x64.zip
+          CLI_BIN=""
+          for f in bin/*.exe; do
+            [ -f "$f" ] || continue
+            if [ -n "$CLI_BIN" ]; then echo "multiple CLI binaries found in bin/" >&2; exit 1; fi
+            CLI_BIN="$f"
+          done
+          [ -f LuckyLillia.cmd ] && [ -n "$CLI_BIN" ] || { echo "LuckyLillia.cmd or CLI binary missing" >&2; exit 1; }
           zip -r ../LuckyLillia-CLI-win-x64.zip ./*
 
       - name: Compress for Windows Desktop
@@ -84,13 +123,12 @@ jobs:
           mkdir luckylillia-desktop-win-x64
           cd luckylillia-desktop-win-x64
           mkdir -p bin/llbot
-          cp ../dist/使用说明.txt ./
           cp ../dist/更新日志.txt ./
           cp -r ../dist/* ./bin/llbot/
-          wget https://github.com/LLOneBot/LuckyLilliaDesktop.Avalonia/releases/latest/download/lucky-lillia-desktop-win-x64.zip
+          wget https://github.com/LuckyLilliaDev/LuckyLillia.Desktop/releases/latest/download/lucky-lillia-desktop-win-x64.zip
           unzip lucky-lillia-desktop-win-x64.zip
           rm lucky-lillia-desktop-win-x64.zip
-          mv lucky-lillia-desktop.exe LuckyLillia.exe
+          if [ -f lucky-lillia-desktop.exe ]; then mv lucky-lillia-desktop.exe LuckyLillia.exe; fi
           zip -r ../LuckyLillia-Desktop-win-x64.zip ./*
 
       - name: Compress for Linux CLI x64
@@ -99,12 +137,22 @@ jobs:
           mkdir luckylillia-cli-linux-x64
           cd luckylillia-cli-linux-x64
           mkdir -p bin/llbot
-          cp ../doc/使用说明-linux-cli.txt ./使用说明.txt
           cp ../dist/更新日志.txt ./
           cp -r ../dist/* ./bin/llbot/
-          wget https://github.com/LLOneBot/exe/releases/latest/download/node-linux-x64 -O bin/llbot/node
-          cp ../script/start-native.sh ./start.sh
+          wget https://github.com/LuckyLilliaDev/LuckyLillia.CLI/releases/latest/download/LuckyLillia-linux-x64.zip
+          unzip -o LuckyLillia-linux-x64.zip
+          rm LuckyLillia-linux-x64.zip
+          CLI_BIN=""
+          for f in bin/*; do
+            [ -f "$f" ] || continue
+            if [ -n "$CLI_BIN" ]; then echo "multiple CLI binaries found in bin/" >&2; exit 1; fi
+            CLI_BIN="$f"
+          done
+          [ -f LuckyLillia.sh ] && [ -n "$CLI_BIN" ] || { echo "LuckyLillia.sh or CLI binary missing" >&2; exit 1; }
+          chmod +x LuckyLillia.sh "$CLI_BIN"
           zip -r ../LuckyLillia-CLI-linux-x64.zip ./*
+          # LuckyLillia.sh and the launcher binary in bin/ must stay executable once unpacked
+          zipinfo ../LuckyLillia-CLI-linux-x64.zip LuckyLillia.sh "$CLI_BIN" | awk '$1 !~ /^-rwx/ { print "not executable: " $NF; bad = 1 } END { if (NR != 2) { print "LuckyLillia.sh or CLI binary missing"; bad = 1 }; exit bad }'
 
       - name: Compress for Linux CLI arm64
         if: ${{ github.event.inputs.target == 'all' || github.event.inputs.target == 'linux-arm64' || startsWith(github.ref, 'refs/tags/') }}
@@ -112,12 +160,22 @@ jobs:
           mkdir luckylillia-cli-linux-arm64
           cd luckylillia-cli-linux-arm64
           mkdir -p bin/llbot
-          cp ../doc/使用说明-linux-cli.txt ./使用说明.txt
           cp ../dist/更新日志.txt ./
           cp -r ../dist/* ./bin/llbot/
-          wget https://github.com/LLOneBot/exe/releases/latest/download/node-linux-arm64 -O bin/llbot/node
-          cp ../script/start-native.sh ./start.sh
+          wget https://github.com/LuckyLilliaDev/LuckyLillia.CLI/releases/latest/download/LuckyLillia-linux-arm64.zip
+          unzip -o LuckyLillia-linux-arm64.zip
+          rm LuckyLillia-linux-arm64.zip
+          CLI_BIN=""
+          for f in bin/*; do
+            [ -f "$f" ] || continue
+            if [ -n "$CLI_BIN" ]; then echo "multiple CLI binaries found in bin/" >&2; exit 1; fi
+            CLI_BIN="$f"
+          done
+          [ -f LuckyLillia.sh ] && [ -n "$CLI_BIN" ] || { echo "LuckyLillia.sh or CLI binary missing" >&2; exit 1; }
+          chmod +x LuckyLillia.sh "$CLI_BIN"
           zip -r ../LuckyLillia-CLI-linux-arm64.zip ./*
+          # LuckyLillia.sh and the launcher binary in bin/ must stay executable once unpacked
+          zipinfo ../LuckyLillia-CLI-linux-arm64.zip LuckyLillia.sh "$CLI_BIN" | awk '$1 !~ /^-rwx/ { print "not executable: " $NF; bad = 1 } END { if (NR != 2) { print "LuckyLillia.sh or CLI binary missing"; bad = 1 }; exit bad }'
 
       - name: Compress for macOS CLI arm64
         if: ${{ github.event.inputs.target == 'all' || github.event.inputs.target == 'macos-arm64' || startsWith(github.ref, 'refs/tags/') }}
@@ -125,12 +183,22 @@ jobs:
           mkdir luckylillia-cli-macos-arm64
           cd luckylillia-cli-macos-arm64
           mkdir -p bin/llbot
-          cp ../doc/使用说明-macos-cli.txt ./使用说明.txt
-          cp ../script/start-native.sh ./start.sh
           cp ../dist/更新日志.txt ./
           cp -r ../dist/* ./bin/llbot/
-          wget https://github.com/LLOneBot/exe/releases/latest/download/node-darwin-arm64 -O bin/llbot/node
+          wget https://github.com/LuckyLilliaDev/LuckyLillia.CLI/releases/latest/download/LuckyLillia-macos-arm64.tar.xz
+          tar -xJf LuckyLillia-macos-arm64.tar.xz
+          rm LuckyLillia-macos-arm64.tar.xz
+          CLI_BIN=""
+          for f in bin/*; do
+            [ -f "$f" ] || continue
+            if [ -n "$CLI_BIN" ]; then echo "multiple CLI binaries found in bin/" >&2; exit 1; fi
+            CLI_BIN="$f"
+          done
+          [ -f LuckyLillia.sh ] && [ -n "$CLI_BIN" ] || { echo "LuckyLillia.sh or CLI binary missing" >&2; exit 1; }
+          chmod +x LuckyLillia.sh "$CLI_BIN"
           tar -cJvf ../LuckyLillia-CLI-macos-arm64.tar.xz ./*
+          # LuckyLillia.sh (removes the quarantine flag) and the launcher binary in bin/ must stay executable once unpacked
+          tar -tvJf ../LuckyLillia-CLI-macos-arm64.tar.xz ./LuckyLillia.sh "./$CLI_BIN" | awk '$1 !~ /^-rwx/ { print "not executable: " $NF; bad = 1 } END { if (NR != 2) { print "LuckyLillia.sh or CLI binary missing"; bad = 1 }; exit bad }'
 
       - name: Compress for macOS Desktop arm64
         if: ${{ github.event.inputs.target == 'all' || github.event.inputs.target == 'macos-desktop-arm64' || startsWith(github.ref, 'refs/tags/') }}
@@ -138,10 +206,9 @@ jobs:
           mkdir luckylillia-desktop-macos-arm64
           cd luckylillia-desktop-macos-arm64
           mkdir -p bin/llbot
-          cp ../doc/使用说明.txt ./使用说明.txt
           cp ../dist/更新日志.txt ./
           cp -r ../dist/* ./bin/llbot/
-          wget https://github.com/LLOneBot/LuckyLilliaDesktop.Avalonia/releases/latest/download/lucky-lillia-desktop-macos-arm64.tar.gz
+          wget https://github.com/LuckyLilliaDev/LuckyLillia.Desktop/releases/latest/download/lucky-lillia-desktop-macos-arm64.tar.gz
           tar -xzvf lucky-lillia-desktop-macos-arm64.tar.gz
           rm lucky-lillia-desktop-macos-arm64.tar.gz
           tar -cJvf ../LuckyLillia-Desktop-macos-arm64.tar.xz ./*
@@ -226,7 +293,7 @@ jobs:
         id: changelog
         run: |
           # 取第一个分段
-          content="$(awk 'BEGIN{RS="=================";ORS=""} NR==1{print}' doc/更新日志.txt)"
+          content="$(awk 'BEGIN{RS="=================";ORS=""} NR==1{print}' docs/更新日志.txt)"
           # 去掉前两行
           body="$(echo "$content" | tail -n +3)"
           # 去除前后空白
@@ -246,8 +313,6 @@ jobs:
           name: LuckyLilliaBot v${{ steps.get-version.outputs.VERSION }}
           body: |
             ${{ steps.changelog.outputs.BODY }}
-
-            **Windows Desktop 版本只支持 Windows Server 2012 R2 / Windows 10 及以上版本**
 
       - name: Publish to npm
         if: ${{ startsWith(github.ref, 'refs/tags/') || inputs.publish_npm || inputs.publish_legacy_dist }}

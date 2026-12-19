@@ -110,14 +110,15 @@ describe('central command permissions', () => {
       rank: () => undefined,
       failed: () => {},
     })
-    const register = async (id: string) => {
-      const fiber = await app.ctx.plugin({ inject: ['commands'], apply(ctx) {
+    const register = (id: string) => {
+      const fiber = app.ctx.plugin({ inject: ['commands'], apply(ctx) {
         ctx.command('login').alias('connect').action(() => id)
       } })
       owners.set(fiber.ctx.fiber, id)
       return fiber
     }
-    const first = await register('first')
+    const first = register('first')
+    await first
     await register('second')
     app.commands.permissions = [{ owner: 'first', command: 'LOGIN', authority: 'owner' }]
     const bot = app.bot()

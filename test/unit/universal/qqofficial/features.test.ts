@@ -1,12 +1,14 @@
 import h from '@satorijs/element'
 import { Opcode, Status } from '@satorijs/protocol'
 import { Context, Logger } from 'cordis'
-import TimerService from '@cordisjs/plugin-timer'
+import type { Message } from 'cordis'
+import TimerService from '@cordisjs/timer'
 import { WebSocket, WebSocketServer } from 'ws'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Bot, Session } from '@luckylillia-dev/plugin-sdk'
 import type { QQOfficialConfig } from '@/common/types'
 import BotsService from '@/universal/bots'
+import { unload } from '@/universal/cordis'
 import { CommandService } from '@/universal/commands'
 import SatoriAdapter from '@/plugin/internal/adapter/satori/adapter'
 import * as QQOfficial from '@/plugin/internal/protocol/qq-official'
@@ -25,6 +27,8 @@ interface Call {
 }
 
 let ctx: Context
+/** What the plugins log; cordis no longer exposes the buffer of its own */
+let logged: Message[]
 let wss: WebSocketServer
 let gatewaySocket: WebSocket | undefined
 let calls: Call[]
@@ -83,15 +87,15 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
-  await ctx?.registry.delete(CommandService)
-  await ctx?.registry.delete(SatoriAdapter)
-  await ctx?.registry.delete(QQOfficial)
+  if (ctx) for (const component of [CommandService, SatoriAdapter, QQOfficial]) await unload(ctx, component)
   await new Promise(resolve => wss.close(resolve))
   vi.unstubAllGlobals()
 })
 
 async function start(config: Partial<QQOfficialConfig> = {}) {
   ctx = new Context()
+  logged = []
+  ctx.logger.exporter({ export: message => logged.push(message) })
   await ctx.plugin(TimerService)
   await ctx.plugin(BotsService)
   await ctx.plugin(QQOfficial, { appId: 'APPID', secret: 's', ...config })
@@ -116,7 +120,7 @@ function groupAt(id: string, content: string) {
 }
 
 const messages = () => calls.filter(call => call.method === 'POST' && call.path.endsWith('/messages'))
-const messageLogs = () => ctx.logger.buffer
+const messageLogs = () => logged
   .filter(record => record.name === 'qq-official' && record.type === 'info')
   .map(record => Logger.format({}, record)).filter(line => /^\[(收|发)-/.test(line))
 
@@ -312,15 +316,15 @@ describe('markdown and buttons', () => {
       if (call.path === '/v2/media-images/complete') return { body: image }
       if (call.path === '/v2/media-images') return { body: { images: [image], next_cursor: '', total: 1 } }
     }
-    const prepared = await qq().internal.prepareMediaImage({ file_name: 'preview.png', file_size: 123, content_type: 'image/png', md5: 'a'.repeat(32), sha1: 'b'.repeat(40) })
-    const uploaded = await qq().internal.completeMediaImage({ upload_id: prepared.upload_id, md5: 'a'.repeat(32) })
-    expect((await qq().internal.getMediaImages({ cursor: 'cursor-1' })).total).toBe(1)
+    const prepared = await qq().internal.group.prepareMediaImage({ file_name: 'preview.png', file_size: 123, content_type: 'image/png', md5: 'a'.repeat(32), sha1: 'b'.repeat(40) })
+    const uploaded = await qq().internal.group.completeMediaImage({ upload_id: prepared.upload_id, md5: 'a'.repeat(32) })
+    expect((await qq().internal.group.getMediaImages({ cursor: 'cursor-1' })).total).toBe(1)
     const content = '![封面 #560px #395px](' + uploaded.url + ')\n\n**视频标题**\n\nAI 总结：示例'
     await qq().sendMessage('G1', h('markdown', {}, content))
     expect(messages()).toHaveLength(1)
     expect(messages()[0].body).toEqual({ msg_type: 2, markdown: { content } })
     expect(calls.some(call => call.path.endsWith('/files'))).toBe(false)
-    await qq().internal.deleteMediaImage(uploaded.image_id)
+    await qq().internal.group.deleteMediaImage(uploaded.image_id)
     expect(calls.filter(call => call.path.startsWith('/v2/media-images')).map(call => [call.method, call.path, call.query])).toEqual([
       ['POST', '/v2/media-images/prepare', ''],
       ['POST', '/v2/media-images/complete', ''],
@@ -687,9 +691,9 @@ describe('guilds', () => {
     await qq().deleteReaction('qqguild:CH1', 'qqguild:GM1', '1:4')
     expect(await qq().getReactionList('qqguild:CH1', 'qqguild:GM1', '1:4')).toMatchObject({ data: [{ id: 'qqguild:U9' }], next: 'NEXT' })
     expect(calls).toContainEqual(expect.objectContaining({ method: 'PATCH', path: '/guilds/GU1/members/U9/mute', body: { mute_seconds: 60 } }))
-    await qq().internal.sendMessage('GROUP', { content: 'raw group' })
-    await qq().internal.sendGuildMessage('CHANNEL', { content: 'raw guild' })
-    await qq().internal.deleteGuildMessage('CHANNEL', 'MESSAGE')
+    await qq().internal.group.sendMessage('GROUP', { content: 'raw group' })
+    await qq().internal.guild.sendMessage('CHANNEL', { content: 'raw guild' })
+    await qq().internal.guild.deleteMessage('CHANNEL', 'MESSAGE')
     expect(messages().slice(-2).map(call => call.path)).toEqual(['/v2/groups/GROUP/messages', '/channels/CHANNEL/messages'])
     expect(calls).toContainEqual(expect.objectContaining({ method: 'DELETE', path: '/channels/CHANNEL/messages/MESSAGE' }))
     expect(await qq().getUser('APPID')).toMatchObject({ id: 'APPID', name: 'TestBot' })
@@ -742,7 +746,7 @@ describe('guilds', () => {
       await vi.waitFor(() => expect(frames.some(frame => frame.op === Opcode.READY)).toBe(true))
       const ready = frames.find(frame => frame.op === Opcode.READY)
       expect(ready.body.logins).toHaveLength(1)
-      expect(ready.body.logins[0]).toMatchObject({ platform: 'qq', user: { id: 'APPID' } })
+      expect(ready.body.logins[0]).toMatchObject({ platform: 'qq', adapter: 'luckylillia-qq', user: { id: 'APPID' } })
       groupAt('S1', ' group')
       push('AT_MESSAGE_CREATE', guildMessage({ id: 'S1' }))
       await vi.waitFor(() => expect(frames.filter(frame => frame.body?.type === 'message-created')).toHaveLength(2))

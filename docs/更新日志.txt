@@ -1,3 +1,105 @@
+V9.0.13
+更新时间 2026-12-09
+* 支持 Android
+* 优化 WebUI 布局
+* 提升稳定性
+* 修复 Docker
+
+=================
+V9.0.12
+更新时间 2026-12-05
+
+* 破坏性改动：Satori 的 NTQQ platform 改为 ntqq，adapter 及扩展元素、属性前缀统一为 luckylillia-<platform>，不再兼容旧格式，客户端需迁移
+* 插件市场在线安装的新插件及其依赖会自动信任并启用，本地上传和扫描完成后统一引导确认启用
+* 核心更新支持通过 GitHub 镜像与实例代理拉取更新日志，新增本地持久化缓存和后台预取
+* QQ 官方机器人 bot.internal 划分为 group / guild 分组，插件 SDK 新增 NTQQ 原生能力分组类型
+* 同步并优化插件开发文档
+
+=================
+V9.0.11
+更新时间 2026-12-02
+
+* 修复 --plugin 命令行参数安装插件失败
+* Satori 支持用 /v1/internal/<分组>/<方法> 调用账号的原生接口
+* 插件可以用 ctx.satori.internal() 给 Satori 添加内部接口
+* Satori 不再内置 /v1/internal/onebot11，需要时安装「Satori OneBot 11 扩展」插件
+
+=================
+V9.0.10
+更新时间 2026-12-01
+
+* 修复插件之间的公共模块导入：按 llbot.dependencies 解析已安装插件，OneBot 1.1.0 可直接使用 NTQQ 1.1.2，无需手工创建依赖链接
+* 插件公共模块遵循 package.json exports，并共享提供方的模块状态；重载提供方时按依赖顺序刷新引用它的插件
+* 隐藏 WebUI 页面及侧边栏滚动条，保留滚轮、触摸和键盘滚动
+
+=================
+V9.0.9
+更新时间 2026-12-01
+
+* 插件市场默认加入 LuckyLillia CNB 制品库，支持查找和安装发布在 CNB 的插件及其平台依赖包
+* 自动兼容保存了旧默认镜像列表的配置，保留用户自行定制或清空的源列表
+* 新增 WebUI 低资源模式，并优化偏好保存和相关交互
+
+=================
+V9.0.8
+更新时间 2026-11-29
+
+* 优化 GitHub 来源插件的更新检查：只比较市场目录版本，不再下载完整插件包，避免检查更新长时间转圈
+* GitHub 插件及其依赖仅在点击安装或更新后下载，完整性、兼容性和依赖检查仍在写入前执行
+
+=================
+V9.0.7
+更新时间 2026-11-29
+
+* 插件市场支持 GitHub Release 安装源：优先从 npm 获取目录指定版本，不可用时回退到插件配置的 GitHub 发布包
+* GitHub 发布包支持镜像下载和 SHA-512 完整性校验，未安装时使用默认插件图标
+* 修复安装器遗漏必需 peerDependencies，解决 NTQQ 等插件安装后提示缺少依赖的问题
+* 修复启动实例时控制台页面过早打开的问题
+
+=================
+V9.0.6
+更新时间 2026-11-29
+
+* 插件市场查版本时优先用 npm 官方源，刚发布的插件和本体新版本能马上看到；官方源连不上时，改用镜像源里版本最新的那个
+* 安装插件和依赖时优先用镜像源下载（默认 npmmirror、华为云、腾讯云），哪个有就用哪个，都没有再用官方源
+* 包含 9.0.5 的修复：插件页点「重载」时报错 reload failed（如 NTQQ 协议插件提示 window is not defined）
+
+=================
+V9.0.5
+更新时间 2026-11-29
+
+* 修复插件页点「重载」时报错 reload failed（如 NTQQ 协议插件提示 window is not defined），插件依赖里的 CommonJS 模块不再被错误地重新加载
+
+=================
+V9.0.4
+更新时间 2026-11-29
+
+* 发布包改带 Desktop 4.0.0 和 CLI 2.1.6：Desktop 和 CLI 改从 @luckylillia-dev 下的 npm 包更新
+* 发布流程改从 LuckyLilliaDev 下的仓库下载 CLI 和 Desktop
+
+=================
+V9.0.3
+更新时间 2026-11-29
+
+* 插件可以在 package.json 的 llbot.launch 里声明启动参数和环境变量，启动时写入插件配置并启用插件，如 --ntqq-mode / NTQQ_MODE、--onebot-ws-port / ONEBOT_WS_PORT、--milky-port、--satori-port / SATORI_PORT；同时用 --plugin 安装的插件，第一次启动就生效
+* NTQQ 登录相关的参数改由 NTQQ 协议插件提供：--direct、--nativeqq、-q、--protocol、--cdn 换成 --ntqq-mode=native/direct、--ntqq-account、--ntqq-protocol、--ntqq-sign-cdn、--ntqq-qq-path，需要 NTQQ 协议插件 1.0.5
+* 本体不再用 -q 挑选同名实例，请改用 --instance
+* --plugin-config 的字段路径支持按类型选列表项，如 onebot11:connect[type=ws].port=3001
+* WebUI 登录密码改为各实例共用（data/webui_token.txt），升级时自动沿用原来的密码；插件的共享数据目录也改为各实例共用
+* Docker：启动参数原样交给本体，登录方式改用 NTQQ_MODE、NTQQ_ACCOUNT 等环境变量，旧的 PROTOCOL_MODE、AUTO_LOGIN_QQ、PROTOCOL、CDN 仍然有效
+* Docker 安装脚本按所选协议安装 NTQQ 协议、OneBot 11、Milky 插件，配置写进 compose 的环境变量
+* 发布包里的 start.sh 改用 CLI 发布页的版本，去掉使用说明文件
+
+=================
+V9.0.2
+更新时间 2026-11-24
+
+* 新增多实例统一管理器（llbot-manager）：单端口网关按 `/i/<实例名>/` 路由多个实例，统一登录鉴权与插件包热更新协调
+* WebUI 新增内置「实例管理」页面，支持创建、启停、重启、重命名、删除（含默认实例）以及查看实例实时控制台输出
+* 修复在线更新跨版本升级时遗留旧发布文件导致重启失败的问题
+* 在线更新下载、安装与重启进度改为全站顶部常驻提示栏
+
+=================
 V9.0.1
 更新时间 2026-11-24
 

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Registries, RegistryError, type PackageVersion, type Packument } from '@/plugin/internal/tool/market/registry'
-import { MarketSchema, marketSettings, registriesOf } from '@/plugin/internal/tool/market/settings'
+import { CNB_REGISTRY, DEFAULT_MIRRORS, MarketSchema, marketSettings, registriesOf } from '@/plugin/internal/tool/market/settings'
 
 const archive = Buffer.from('package contents')
 const integrity = 'sha512-' + createHash('sha512').update(archive).digest('base64')
@@ -108,15 +108,16 @@ describe('several npm registries', () => {
     expect(Object.keys((await registries.packument('pkg', true, has('3.0.0'))).versions)).toEqual(['1.0.0'])
   })
 
-  it('downloads a tarball from the same path on the next registry, rejecting a corrupt copy', async () => {
+  it('downloads a tarball from the mirrors first, then the main registry, rejecting a corrupt copy', async () => {
     const { fetch, calls } = fake({
-      [`${A}/pkg/-/pkg-1.0.0.tgz`]: () => new Response('down', { status: 502 }),
-      [`${B}/pkg/-/pkg-1.0.0.tgz`]: bytes(Buffer.from('tampered')),
-      [`${C}/pkg/-/pkg-1.0.0.tgz`]: bytes(archive),
+      [`${B}/pkg/-/pkg-1.0.0.tgz`]: () => new Response('down', { status: 502 }),
+      [`${C}/pkg/-/pkg-1.0.0.tgz`]: bytes(Buffer.from('tampered')),
+      [`${A}/pkg/-/pkg-1.0.0.tgz`]: bytes(archive),
     })
+    // A is the main registry: the document came from it, the file is still asked of the mirrors first
     const registries = new Registries([A, B, C], fetch)
     expect(await registries.tarball(version('pkg', '1.0.0', `${A}/pkg/-/pkg-1.0.0.tgz`))).toEqual(archive)
-    expect(calls).toEqual([`${A}/pkg/-/pkg-1.0.0.tgz`, `${B}/pkg/-/pkg-1.0.0.tgz`, `${C}/pkg/-/pkg-1.0.0.tgz`])
+    expect(calls).toEqual([`${B}/pkg/-/pkg-1.0.0.tgz`, `${C}/pkg/-/pkg-1.0.0.tgz`, `${A}/pkg/-/pkg-1.0.0.tgz`])
   })
 
   it('falls back to the standard path for a tarball on a host that is no configured registry', async () => {
@@ -126,7 +127,55 @@ describe('several npm registries', () => {
       [`${B}/@scope/pkg/-/pkg-1.0.0.tgz`]: bytes(archive),
     })
     expect(await new Registries([A, B], fetch).tarball(version('@scope/pkg', '1.0.0', cdn))).toEqual(archive)
-    expect(calls).toEqual([cdn, `${A}/@scope/pkg/-/pkg-1.0.0.tgz`, `${B}/@scope/pkg/-/pkg-1.0.0.tgz`])
+    expect(calls).toEqual([cdn, `${B}/@scope/pkg/-/pkg-1.0.0.tgz`])
+  })
+
+  it('asks the main registry alone which versions there are while it answers', async () => {
+    const { fetch, calls } = fake({
+      [`${A}/pkg`]: json(document('pkg', A, ['1.0.0'])),
+      [`${B}/pkg`]: json(document('pkg', B, ['1.0.0', '2.0.0'])),
+    })
+    expect((await new Registries([A, B], fetch).packument('pkg'))['dist-tags'].latest).toBe('1.0.0')
+    expect(calls).toEqual([`${A}/pkg`])
+  })
+
+  it('takes the mirror with the newest latest when the main registry cannot answer', async () => {
+    const { fetch, calls } = fake({
+      [`${A}/pkg`]: () => 'unreachable',
+      [`${B}/pkg`]: json(document('pkg', B, ['1.0.0'])),
+      [`${C}/pkg`]: json(document('pkg', C, ['1.0.0', '1.2.0'])),
+    })
+    const registries = new Registries([A, B, C], fetch)
+    expect((await registries.packument('pkg'))['dist-tags'].latest).toBe('1.2.0')
+    expect(calls.sort()).toEqual([`${A}/pkg`, `${B}/pkg`, `${C}/pkg`])
+    // A mirror that is down as well does not stop the others
+    const { fetch: fetch2 } = fake({ [`${A}/pkg`]: () => 'unreachable', [`${B}/pkg`]: () => 'unreachable', [`${C}/pkg`]: json(document('pkg', C)) })
+    expect((await new Registries([A, B, C], fetch2).packument('pkg')).name).toBe('pkg')
+  })
+
+  it('asks the mirrors for a version the main registry lacks', async () => {
+    const { fetch } = fake({
+      [`${A}/pkg`]: json(document('pkg', A, ['1.0.0'])),
+      [`${B}/pkg`]: json(document('pkg', B, ['1.0.0', '2.0.0'])),
+    })
+    const has = (doc: Packument) => Object.hasOwn(doc.versions, '2.0.0')
+    expect(Object.keys((await new Registries([A, B], fetch).packument('pkg', false, has)).versions)).toEqual(['1.0.0', '2.0.0'])
+  })
+
+  it('asks the mirrors first for what gets installed, the main registry last', async () => {
+    const { fetch, calls } = fake({
+      [`${B}/pkg`]: () => 'unreachable',
+      [`${C}/pkg`]: json(document('pkg', C, ['1.0.0'])),
+      [`${A}/pkg`]: json(document('pkg', A, ['1.0.0', '2.0.0'])),
+    })
+    const registries = new Registries([A, B, C], fetch)
+    const has = (number: string) => (doc: Packument) => Object.hasOwn(doc.versions, number)
+    expect(Object.keys((await registries.packument('pkg', false, has('1.0.0'), 'install')).versions)).toEqual(['1.0.0'])
+    expect(calls).toEqual([`${B}/pkg`, `${C}/pkg`])
+    // A version the mirrors have not synced comes from the main registry; B, down, is asked last
+    calls.length = 0
+    expect(Object.keys((await registries.packument('pkg', false, has('2.0.0'), 'install')).versions)).toEqual(['1.0.0', '2.0.0'])
+    expect(calls).toEqual([`${C}/pkg`, `${A}/pkg`])
   })
 
   it('treats the same registry written twice, or with a trailing slash, as one', () => {
@@ -135,9 +184,49 @@ describe('several npm registries', () => {
 })
 
 describe('market mirror settings', () => {
-  it('uses npm itself as the default mirror and keeps an old config with only a registry working', () => {
-    const value = MarketSchema({ registry: 'https://registry.example' })
-    expect(registriesOf(value)).toEqual(['https://registry.example', 'https://registry.npmjs.org'])
+  it('supports ordered GitHub prefixes with paths and an explicit empty list', () => {
+    const config = MarketSchema(marketSettings.normalize!({ registry: A, mirrors: [], catalog: 'catalog',
+      githubMirrors: [' https://mirror.example/github/ ', '', 'https://mirror.example/github', 'https://second.example/'] }))
+    expect(config.githubMirrors).toEqual(['https://mirror.example/github/', 'https://second.example/'])
+    expect(marketSettings.check!(config, true)).toEqual([])
+    expect(MarketSchema({ githubMirrors: [] }).githubMirrors).toEqual([])
+    for (const invalid of ['http://mirror.example/', 'https://token@mirror.example/', 'https://mirror.example/?token=secret', 'https://mirror.example/#fragment']) {
+      expect(marketSettings.check!({ ...config, githubMirrors: [invalid] }, true)).toContainEqual(expect.objectContaining({ path: ['githubMirrors', '0'] }))
+    }
+  })
+  it('asks npm itself first and uses the Chinese mirrors, also for an old config with only a registry', () => {
+    const mirrors = ['https://registry.npmmirror.com', 'https://mirrors.huaweicloud.com/repository/npm', 'https://mirrors.cloud.tencent.com/npm', CNB_REGISTRY]
+    expect(registriesOf(MarketSchema({}))).toEqual(['https://registry.npmjs.org', ...mirrors])
+    expect(registriesOf(MarketSchema({ registry: 'https://registry.example' }))).toEqual(['https://registry.example', ...mirrors])
+  })
+
+  it('extends saved old default mirrors while preserving custom ordering and explicitly empty lists', () => {
+    const legacy = DEFAULT_MIRRORS.slice(0, -1).map(url => url + '/')
+    const old = { registry: 'https://registry.npmjs.org', mirrors: legacy, catalog: 'catalog' }
+    expect(registriesOf(MarketSchema(old))).toEqual([old.registry, ...DEFAULT_MIRRORS])
+    expect(marketSettings.normalize!(old).mirrors).toEqual(DEFAULT_MIRRORS)
+    const custom = { ...old, mirrors: [B, A] }
+    expect(registriesOf(MarketSchema(custom))).toEqual([old.registry, B, A])
+    expect(marketSettings.normalize!(custom).mirrors).toEqual([B, A])
+    expect(registriesOf(MarketSchema({ ...old, mirrors: [] }))).toEqual([old.registry])
+    expect(registriesOf(MarketSchema({ ...old, mirrors: [CNB_REGISTRY + '/', B] })))
+      .toEqual([old.registry, CNB_REGISTRY + '/', B])
+  })
+
+  it('finds a CNB-only platform dependency with defaults and with saved old defaults', async () => {
+    const name = '@luckylillia-dev/plugin-nt-protocol-win32-x64'
+    const url = `${CNB_REGISTRY}/${name.replace('/', '%2f')}`
+    for (const mirrors of [undefined, DEFAULT_MIRRORS.slice(0, -1)]) {
+      const config = MarketSchema({ mirrors })
+      const doc = document(name, CNB_REGISTRY, ['1.1.2'])
+      const tarball = doc.versions['1.1.2']
+      const { fetch, calls } = fake({ [url]: json(doc), [tarball.dist.tarball]: bytes(archive) })
+      const registries = new Registries(registriesOf(config), fetch)
+      const result = await registries.packument(name, false, undefined, 'install')
+      expect(result.versions['1.1.2'].name).toBe(name)
+      expect(await registries.tarball(result.versions['1.1.2'])).toEqual(archive)
+      expect(calls).toContain(url)
+    }
   })
 
   it('drops blank rows, repeats and the main registry from the mirrors', () => {

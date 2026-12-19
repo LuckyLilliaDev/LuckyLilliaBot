@@ -3,6 +3,7 @@ import { realpathSync } from 'node:fs'
 import { Context } from 'cordis'
 import { isPlainObject } from '@/common/schema/diff'
 import { parseJsonLike, type ConfigPatch } from '@/common/schema/patch'
+import type { LaunchSetting } from '@luckylillia-dev/plugin-sdk'
 import type { PluginStatus } from '@/plugin/host'
 import { currentPackageName, RENAMED_PACKAGES } from '@/plugin/host/renamed'
 import { Market } from '@/plugin/internal/tool/market/index'
@@ -63,8 +64,20 @@ function splitConfigTarget(lhs: string): { plugin: string; fieldPath?: string } 
  * - Path assignment: `<plugin>:<path>=<value>` (e.g. `qq-official:appId=123456`, `onebot11:connect.0.url=ws://...`)
  * - JSON/JSON5 object merge: `<plugin>={...}` (e.g. `satori={"port":5500}`)
  */
+/** The `=` between target and value: one inside a list selector (`connect[type=ws]`) is part of the path. */
+function assignmentAt(raw: string): number {
+  let depth = 0
+  for (let index = 0; index < raw.length; index++) {
+    const char = raw[index]
+    if (char === '[') depth++
+    else if (char === ']') depth = Math.max(0, depth - 1)
+    else if (char === '=' && !depth) return index
+  }
+  return -1
+}
+
 export function parsePluginConfigSpec(raw: string): StartupPluginConfig {
-  const eq = raw.indexOf('=')
+  const eq = assignmentAt(raw)
   if (eq <= 0) {
     throw new Error('--plugin-config 格式应为 <插件>:<字段>=<值> 或 <插件>={JSON}，例如 --plugin-config qq-official:appId=123456')
   }
@@ -73,18 +86,18 @@ export function parsePluginConfigSpec(raw: string): StartupPluginConfig {
   const { plugin: rawPlugin, fieldPath } = splitConfigTarget(lhs)
   const plugin = rawPlugin.trim()
   if (plugin.startsWith('builtin:')) {
-    if (!BUILTIN_NAME.test(plugin)) throw new Error(`--plugin-config 插件名「${plugin}」无效`)
+    if (!BUILTIN_NAME.test(plugin)) throw new Error(`--plugin-config 插件名 ${plugin} 无效`)
   } else if (!isPackageName(plugin)) {
-    throw new Error(`--plugin-config 插件名「${plugin}」无效，请填写短名、builtin:<名称> 或 npm 包名`)
+    throw new Error(`--plugin-config 插件名 ${plugin} 无效，请填写短名、builtin:<名称> 或 npm 包名`)
   }
   const normalizedPlugin = plugin.startsWith('builtin:') ? plugin : currentPackageName(plugin)
 
   if (fieldPath !== undefined) {
     const trimmedPath = fieldPath.trim()
-    if (!trimmedPath) throw new Error(`--plugin-config「${lhs}」缺少字段名`)
+    if (!trimmedPath) throw new Error(`--plugin-config ${lhs} 缺少字段名`)
     const segments = trimmedPath.split('.')
     if (segments.some(segment => !segment || FORBIDDEN_PATH_SEGMENTS.has(segment))) {
-      throw new Error(`--plugin-config 字段路径「${trimmedPath}」无效`)
+      throw new Error(`--plugin-config 字段路径 ${trimmedPath} 无效`)
     }
     return { plugin: normalizedPlugin, patch: { kind: 'set', path: segments, raw: rhs } }
   }
@@ -119,8 +132,174 @@ export function startupPluginConfigs(argv: readonly string[] = process.argv): St
   return configs
 }
 
+/** LLBot's own flags, which no plugin may declare in `llbot.launch`; every `--plugin*` flag is LLBot's as well. */
+const HOST_FLAGS = new Set(['--instance', '--webui-port', '--parent-pid', '--dev', '--debug', '--no-supervisor', '--no-manager'])
+const ARG_NAME = /^--[a-z0-9][a-z0-9-]*$/
+/** Variables no plugin may declare: LLBot's own (`LLBOT_*`), Node's and npm's, and the system's. */
+const HOST_ENV_PREFIXES = ['LLBOT_', 'NODE_', 'NPM_', 'npm_']
+const SYSTEM_ENV = new Set(['PATH', 'HOME', 'USER', 'USERNAME', 'SHELL', 'LANG', 'TZ', 'TMP', 'TEMP', 'TMPDIR', 'PWD', 'HOSTNAME'])
+const ENV_NAME = /^[A-Z][A-Z0-9_]*$/
+
+/** Who declares launch settings (`llbot.launch`): a builtin by its entry (`builtin:satori`), a package by its name. */
+export interface PluginLaunchSource {
+  target: string
+  launch: unknown
+}
+
+type Declared = Map<string, { target: string; setting: LaunchSetting } | { problem: string }>
+
+interface Kind {
+  key: 'arg' | 'env'
+  /** 参数 / 环境变量 */
+  noun: string
+  /** Why a plugin cannot have this name at all: it is never the plugin's, whoever uses it. */
+  nameProblem(name: string): string | undefined
+}
+
+const FLAGS: Kind = {
+  key: 'arg',
+  noun: '参数',
+  nameProblem: flag => !ARG_NAME.test(flag) ? '参数名只能是 --小写字母、数字和 -'
+    : flag.startsWith('--plugin') || HOST_FLAGS.has(flag) ? '和 LLBot 自己的参数重名' : undefined,
+}
+
+const VARIABLES: Kind = {
+  key: 'env',
+  noun: '环境变量',
+  nameProblem: name => !ENV_NAME.test(name) ? '变量名只能是大写字母、数字和 _'
+    : HOST_ENV_PREFIXES.some(prefix => name.startsWith(prefix)) || SYSTEM_ENV.has(name) ? '是 LLBot 或系统自己的变量' : undefined,
+}
+
+/** What is wrong with a `llbot.launch` item, apart from its names. */
+function settingProblem(setting: Record<string, unknown>): string | undefined {
+  if (typeof setting.field !== 'string' || !setting.field.trim()) return '要用 field 写出对应的配置字段'
+  if (setting.arg === undefined && setting.env === undefined) return '要写出 arg 或 env'
+  const { aliases, set } = setting
+  if (aliases !== undefined && (!isPlainObject(aliases) || Object.values(aliases).some(v => typeof v !== 'string'))) {
+    return 'aliases 要是 { 给出的值: 配置里的值 }'
+  }
+  if (set !== undefined && (!isPlainObject(set) || Object.values(set).some(v => !['string', 'number', 'boolean'].includes(typeof v)))) {
+    return 'set 要是 { 字段: 值 }'
+  }
+}
+
+/**
+ * The flags or the variables the plugins declare. An item that is invalid, or a name two plugins declare, is only a
+ * warning until the name is used; a name a plugin may not have at all is dropped.
+ */
+function declarations(sources: readonly PluginLaunchSource[], kind: Kind, warn: (message: string) => void): Declared {
+  const declared: Declared = new Map()
+  for (const { target, launch } of sources) {
+    if (!Array.isArray(launch)) continue
+    for (const item of launch) {
+      if (!isPlainObject(item)) continue
+      const name = item[kind.key]
+      if (name === undefined) continue
+      if (typeof name !== 'string') {
+        warn(`${target} 的 llbot.launch 里 ${kind.key} 要是字符串，已忽略`)
+        continue
+      }
+      const badName = kind.nameProblem(name)
+      if (badName) {
+        warn(`${target} 声明的${kind.noun} ${name} 无效（${badName}），已忽略`)
+        continue
+      }
+      const problem = settingProblem(item)
+      const other = declared.get(name)
+      if (problem) {
+        warn(`${target} 声明的${kind.noun} ${name} 无效（${problem}），已忽略`)
+        if (!other) declared.set(name, { problem: `${target} 声明的${kind.noun} ${name} 无效：${problem}` })
+      } else if (other && 'target' in other && other.target !== target) {
+        const message = `${kind.noun} ${name} 同时由 ${other.target} 和 ${target} 声明，无法确定交给谁`
+        warn(message)
+        declared.set(name, { problem: message })
+      } else if (!other || 'target' in other) {
+        declared.set(name, { target, setting: item as unknown as LaunchSetting })
+      }
+    }
+  }
+  return declared
+}
+
+function pathPatch(target: string, fieldPath: string, raw: string, name: string): StartupPluginConfig {
+  const segments = fieldPath.trim().split('.')
+  if (segments.some(segment => !segment || FORBIDDEN_PATH_SEGMENTS.has(segment))) {
+    throw new Error(`${target} 的 ${name} 对应的字段 ${fieldPath} 无效`)
+  }
+  return { plugin: target, patch: { kind: 'set', path: segments, raw } }
+}
+
+/** The settings one given value writes: its field, then what the item sets along with it. */
+function patchesOf({ target, setting }: { target: string; setting: LaunchSetting }, raw: string, name: string): StartupPluginConfig[] {
+  return [
+    pathPatch(target, setting.field, setting.aliases?.[raw] ?? raw, name),
+    ...Object.entries(setting.set ?? {}).map(([field, value]) => pathPatch(target, field, String(value), name)),
+  ]
+}
+
+/**
+ * The settings that the launch flags and environment variables installed plugins declare (`llbot.launch`) write, as
+ * `--plugin-config` would: the variables first, then the flags in command-line order, so a flag wins over a variable
+ * for the same field. A flag or variable nobody declares is left alone: LLBot or a plugin may read it itself. An empty
+ * variable counts as unset, as `NAME=` in a compose file whose value is not given.
+ */
+export function startupLaunchSettings(
+  sources: readonly PluginLaunchSource[],
+  argv: readonly string[] = process.argv,
+  warn: (message: string) => void = () => {},
+  env: NodeJS.ProcessEnv = process.env,
+): StartupPluginConfig[] {
+  const configs: StartupPluginConfig[] = []
+  for (const sourceProblem of sources.filter(source => source.launch !== undefined && !Array.isArray(source.launch))) {
+    warn(`${sourceProblem.target} 的 llbot.launch 要是列表，已忽略`)
+  }
+  for (const [name, found] of declarations(sources, VARIABLES, warn)) {
+    const raw = env[name]
+    if (raw === undefined || !raw.trim()) continue
+    if ('problem' in found) throw new Error(found.problem)
+    configs.push(...patchesOf(found, raw.trim(), name))
+  }
+  const flags = declarations(sources, FLAGS, warn)
+  if (flags.size) {
+    for (let index = 0; index < argv.length; index++) {
+      const arg = argv[index]
+      if (arg === '--') break
+      const eq = arg.indexOf('=')
+      const flag = eq < 0 ? arg : arg.slice(0, eq)
+      const found = flags.get(flag)
+      if (!found) continue
+      if ('problem' in found) throw new Error(found.problem)
+      let raw: string | undefined
+      if (eq >= 0) raw = arg.slice(eq + 1)
+      else if (index + 1 < argv.length && !argv[index + 1].startsWith('--')) raw = argv[++index]
+      if (raw === undefined) throw new Error(`参数 ${flag} 需要一个值，例如 ${flag}=<值>`)
+      configs.push(...patchesOf(found, raw, flag))
+    }
+  }
+  if (configs.length > 256) throw new Error('启动参数和环境变量最多写入 256 项配置')
+  return configs
+}
+
+/** The launch settings the plugins found declare, for startupLaunchSettings(). */
+export function pluginLaunchSources(ctx: Context): PluginLaunchSource[] {
+  const sources = new Map<string, PluginLaunchSource>()
+  for (const pkg of ctx.plugins.packageList()) {
+    // An update of a builtin's package goes by the builtin's entry; its code declares them (below)
+    const entry = (pkg.manifest as { builtin?: { entry?: unknown } }).builtin?.entry
+    if (typeof entry === 'string' && entry.startsWith('builtin:')) continue
+    if (pkg.manifest.launch !== undefined) sources.set(pkg.name, { target: pkg.name, launch: pkg.manifest.launch })
+  }
+  for (const status of ctx.plugins.list()) {
+    if (status.builtin && status.manifest.launch !== undefined) sources.set(status.name, { target: status.name, launch: status.manifest.launch })
+  }
+  return [...sources.values()]
+}
+
+/** Flag names that look like they carry a secret, whoever reads the flag: the startup log shows *** instead. */
+const SECRET_FLAG = /-(?:token|secret|password|key)$/
+
 function redactConfigValue(raw: string): string {
-  const eq = raw.indexOf('=')
+  const eq = assignmentAt(raw)
   if (eq <= 0) return '***'
   const lhs = raw.slice(0, eq).trim()
   const { plugin, fieldPath } = splitConfigTarget(lhs)
@@ -146,6 +325,18 @@ export function redactStartupArgv(argv: readonly string[]): string[] {
       redacted.push(`--plugin-config=${redactConfigValue(arg.slice('--plugin-config='.length))}`)
       continue
     }
+    if (!stop && arg.startsWith('--')) {
+      const eq = arg.indexOf('=')
+      const flag = eq < 0 ? arg : arg.slice(0, eq)
+      if (SECRET_FLAG.test(flag)) {
+        if (eq >= 0) redacted.push(`${flag}=***`)
+        else {
+          redacted.push(arg)
+          if (index + 1 < argv.length && !argv[index + 1].startsWith('--')) { index++; redacted.push('***') }
+        }
+        continue
+      }
+    }
     redacted.push(arg)
   }
   return redacted
@@ -168,7 +359,7 @@ export function resolvePluginConfigTarget(
   if (rawTarget.startsWith('builtin:')) {
     if (builtins.includes(rawTarget)) return rawTarget
     const names = builtins.map(name => name.slice('builtin:'.length)).join('、')
-    throw new Error(`找不到内置插件「${rawTarget}」，可用内置插件：${names}`)
+    throw new Error(`找不到内置插件 ${rawTarget}，可用内置插件：${names}`)
   }
   const canonical = currentPackageName(rawTarget)
   if (canonical.includes('/')) return canonical
@@ -193,7 +384,7 @@ export function resolvePluginConfigTarget(
   })
   if (suffixMatches.length === 1) return suffixMatches[0]
   if (suffixMatches.length > 1) {
-    throw new Error(`插件短名「${rawTarget}」匹配到多个插件（${suffixMatches.join('、')}），请填写完整包名`)
+    throw new Error(`插件短名 ${rawTarget} 匹配到多个插件（${suffixMatches.join('、')}），请填写完整包名`)
   }
 
   for (const candidate of officialCandidates) {
@@ -242,6 +433,11 @@ export async function startRequestedPlugins(
   names: readonly string[],
   source?: RequestedInstaller,
   configs: readonly StartupPluginConfig[] = [],
+  /**
+   * The launch settings (`llbot.launch`) of packages installed just now, which were not there to read before: they go
+   * into the new entry before it is enabled, ahead of what `--plugin-config` says for it.
+   */
+  installedLaunch?: (packages: readonly string[]) => StartupPluginConfig[],
 ): Promise<void> {
   if (!names.length && !configs.length) return
   const logger = ctx.logger('startup-plugins')
@@ -302,9 +498,13 @@ export async function startRequestedPlugins(
     for (const requested of packageTargets) {
       try {
         const plan = await market.ensureRequested(requested)
+        const fromLaunch = new Map<string, ConfigPatch[]>()
+        for (const item of installedLaunch?.(plan.names.filter(name => !completed.has(name))) ?? []) {
+          if (!item.plugin.startsWith('builtin:')) fromLaunch.set(item.plugin, [...fromLaunch.get(item.plugin) ?? [], item.patch])
+        }
         for (const name of plan.names) {
           if (completed.has(name)) continue
-          const patches = packagePatches.get(name)
+          const patches = [...fromLaunch.get(name) ?? [], ...packagePatches.get(name) ?? []]
           const entries = ctx.plugins.list().filter(entry => entry.name === name || entry.packageName === name)
           if (!entries.length) {
             if (patches?.length) {

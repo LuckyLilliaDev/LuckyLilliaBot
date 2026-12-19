@@ -1,13 +1,14 @@
 import {
   Bell, Book, BookOpen, Bot, Brain, Calendar, Clock, Cloud, Code, Cpu, Database, Dice5, FileText, Gamepad2, Gift,
   Globe, Hand, Heart, Image, Info, Languages, LayoutDashboard, LucideIcon, Mail, MessageSquare, MessagesSquare, Milk, Music, Network,
-  Puzzle, Radio, Repeat, ScrollText, Search, Send, Settings, ShieldBan, Sliders, Smartphone, Smile, Sparkles, Star, Store,
+  Puzzle, Radio, Repeat, ScrollText, Search, Send, Server, Settings, ShieldBan, Sliders, Smartphone, Smile, Sparkles, Star, Store,
   Terminal, Timer, Trophy, Users, Wrench, Zap,
 } from 'lucide-react'
 import { EntryScope, PluginState, PluginStatus } from '../../types/plugins'
 
 // A fixed set instead of lucide's DynamicIcon, which would emit one chunk per icon (~1600 files) into the build
 const ICONS: Record<string, LucideIcon> = {
+  server: Server,
   bell: Bell, book: Book, 'book-open': BookOpen, bot: Bot, brain: Brain, calendar: Calendar, clock: Clock,
   cloud: Cloud, code: Code, cpu: Cpu, database: Database, 'dice-5': Dice5, 'file-text': FileText,
   'gamepad-2': Gamepad2, gift: Gift, globe: Globe, hand: Hand, heart: Heart, image: Image, info: Info,
@@ -74,7 +75,7 @@ export const spaced = (text: string) => (/^[\x21-\x7e]/.test(text) ? ` ${text}` 
 export function pendingReason(plugin: PluginStatus, plugins: PluginStatus[]): string | undefined {
   if (plugin.state !== 'pending' || !plugin.missingDeps.length) return
   const off = plugin.missingDeps.map(name => providerOf(name, plugins)).find(provider => provider?.disabled)
-  if (off) return `需要先启用「${pluginTitle(off)}」`
+  if (off) return `需要先启用 ${pluginTitle(off)}`
   if (plugin.missingDeps.some(name => ['qqProtocol', 'app', 'store', 'ntOnebot'].includes(name))
     && !providerOf('qqProtocol', plugins)) return '请安装并启用 NTQQ 协议插件（@luckylillia-dev/plugin-nt-protocol）'
   const labeled = plugin.missingDeps.map(name => plugins.find(item => item.service.labels?.[name])?.service.labels![name])
@@ -110,6 +111,7 @@ export const SERVICE_LABEL: Record<string, string> = {
   database: '数据库',
   timer: '定时器',
   http: '网络请求',
+  logs: '日志',
   webuiServer: 'WebUI',
 }
 
@@ -120,11 +122,21 @@ export const PLATFORM_LABEL: Record<string, string> = { ntqq: 'NTQQ', qq: 'QQ �
 export function scopeSummary(scope: EntryScope | undefined): string | undefined {
   if (!scope) return
   const parts: string[] = []
-  if (scope.platforms?.length) parts.push(`只在${scope.platforms.map(platform => PLATFORM_LABEL[platform] ?? platform).join('、')}`)
-  if (scope.bots?.length) parts.push(`只用 ${scope.bots.length} 个账号`)
-  if (scope.guilds) parts.push(`${scope.guilds.mode === 'allow' ? '只在' : '不在'} ${scope.guilds.ids.length} 个群`)
-  if (scope.users) parts.push(`${scope.users.mode === 'allow' ? '只理' : '不理'} ${scope.users.ids.length} 个人`)
-  if (scope.direct === false) parts.push('不在私聊')
+  if (scope.platforms?.length) parts.push(`仅限 ${scope.platforms.map(platform => PLATFORM_LABEL[platform] ?? platform).join('、')}`)
+  if (scope.bots?.length) parts.push(`仅限 ${scope.bots.length} 个账号`)
+  if (scope.guilds) parts.push(`${scope.guilds.mode === 'allow' ? '仅限' : '排除'} ${scope.guilds.ids.length} 个群`)
+  if (scope.users) parts.push(`${scope.users.mode === 'allow' ? '仅限' : '排除'} ${scope.users.ids.length} 个用户`)
+  if (scope.direct === false) parts.push('不含私聊')
+  if (scope.rules?.length) {
+    const ruleSummaries = scope.rules.map(rule => scopeSummary(rule)).filter((text): text is string => !!text)
+    if (ruleSummaries.length) {
+      const joiner = scope.match === 'and' ? ' 且 ' : ' 或 '
+      const combined = ruleSummaries.length > 1
+        ? ruleSummaries.map(text => `(${text})`).join(joiner)
+        : ruleSummaries[0]
+      parts.push(combined)
+    }
+  }
   return parts.length ? parts.join('，') : undefined
 }
 

@@ -8,6 +8,7 @@ import { Hono } from 'hono'
 import { webuiTokenUtil } from '../../../../../../main/config'
 import { applyLegacyConfig } from '../../../../../../main/config/legacyConfig'
 import { PluginConfigError, PluginTrustRequiredError } from '../../../../../host'
+import { behindGateway } from '../gateway'
 
 export function createConfigRoutes(ctx: Context): Hono {
   const router = new Hono()
@@ -15,15 +16,19 @@ export function createConfigRoutes(ctx: Context): Hono {
   router.get('/network-interfaces', async (c) => {
     try {
       const isDocker = isDockerEnvironment()
-      const interfaces = networkInterfaces()
       const addresses: string[] = []
       if (!isDocker) {
-        for (const name in interfaces) {
-          for (const iface of interfaces[name] || []) {
-            if (iface.family === 'IPv4' && !iface.internal) {
-              addresses.push(iface.address)
+        try {
+          const interfaces = networkInterfaces()
+          for (const name in interfaces) {
+            for (const iface of interfaces[name] || []) {
+              if (iface.family === 'IPv4' && !iface.internal) {
+                addresses.push(iface.address)
+              }
             }
           }
+        } catch {
+          // Restricted sandboxes (e.g. Android SELinux) may refuse interface enumeration
         }
       }
       return c.json({ success: true, data: addresses, isDocker })
@@ -33,7 +38,10 @@ export function createConfigRoutes(ctx: Context): Hono {
   })
 
   router.post('/set-token', async (c) => {
-    const { token } = await c.req.json()
+    if (behindGateway()) {
+      return c.json({ success: false, message: '密码由实例管理器统一管理' }, 403)
+    }
+    const { token } = await c.req.json<{ token?: string }>()
     if (!token) {
       return c.json({ success: false, message: 'Token不能为空' }, 400)
     }

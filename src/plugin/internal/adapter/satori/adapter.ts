@@ -1,24 +1,20 @@
 import * as Universal from '@satorijs/protocol'
 import { Service, Context } from 'cordis'
-import type { Bot } from '@luckylillia-dev/plugin-sdk'
+import type { Bot, FetchHandler, SatoriService } from '@luckylillia-dev/plugin-sdk'
 import { SatoriConfig } from '@/common/types'
 import { SatoriServer } from './server'
-import { featuresOf, toWire, wirePlatform } from './wire'
+import { adapterName, featuresOf, toWire } from './wire'
 import { ObjectToSnake } from 'ts-case-convert'
 
-declare module 'cordis' {
-  interface Context {
-    satori: SatoriAdapter
-  }
-}
-
-type WireEvent = ObjectToSnake<Universal.Event> & { id: number }
+/** ts-case-convert folds the protocol's legacy `_type` field into `type`, which would make the type optional */
+type WireEvent = ObjectToSnake<Omit<Universal.Event, '_type'>> & { id: number }
 
 /**
  * The bots of the neutral layer (ctx.bots), every one of them, as Satori logins: events from bot/session, API calls
- * to the bot's own methods. Nothing here knows a platform beyond the names clients see (wire.ts).
+ * to the bot's own methods. Nothing here knows a platform beyond the names clients see (wire.ts). ctx.satori is typed
+ * by the plugin SDK, which plugins adding internal routes build against.
  */
-class SatoriAdapter extends Service {
+class SatoriAdapter extends Service implements SatoriService {
   static inject = ['bots']
   private server: SatoriServer
   // Event and login numbers are the adapter's: each bot counts its own events from 1
@@ -41,10 +37,15 @@ class SatoriAdapter extends Service {
     this.ctx.on('bot/status', (bot) => {
       const removed = this.ctx.bots.get(bot.sid) !== bot
       const type = removed ? 'login-removed' : this.loginSns.has(bot.sid) ? 'login-updated' : 'login-added'
-      this.dispatch(bot, { type, self_id: bot.selfId, platform: wirePlatform(bot.platform), timestamp: Date.now(), login: this.login(bot) } as WireEvent)
+      this.dispatch(bot, { type, self_id: bot.selfId, platform: bot.platform, timestamp: Date.now(), login: this.login(bot) } as WireEvent)
       if (removed) this.loginSns.delete(bot.sid)
     })
     return () => this.server.stop()
+  }
+
+  internal(name: string, handler: FetchHandler): () => void {
+    if (!/^[A-Za-z0-9][\w.-]*$/.test(name)) throw new Error(`invalid Satori internal route name ${name}`)
+    return this.ctx.effect(() => this.server.mountInternal(name, handler), `satori.internal(${name})`)
   }
 
   private loginSn(bot: Bot): number {
@@ -57,8 +58,8 @@ class SatoriAdapter extends Service {
   login(bot: Bot): ObjectToSnake<Universal.Login> {
     return {
       sn: this.loginSn(bot),
-      adapter: wirePlatform(bot.platform),
-      platform: wirePlatform(bot.platform),
+      adapter: adapterName(bot.platform),
+      platform: bot.platform,
       user: toWire(bot.user ?? { id: bot.selfId }, bot.platform),
       status: bot.status,
       features: featuresOf(bot),
@@ -72,7 +73,7 @@ class SatoriAdapter extends Service {
     // always sent alongside sn
     const login = event.type.startsWith('login-')
       ? event.login
-      : { sn: this.loginSn(bot), user: toWire(bot.user ?? { id: bot.selfId }, bot.platform), platform: wirePlatform(bot.platform) }
+      : { sn: this.loginSn(bot), user: toWire(bot.user ?? { id: bot.selfId }, bot.platform), platform: bot.platform }
     this.server.dispatch({ ...event, id: sn, sn, login } as WireEvent)
   }
 }

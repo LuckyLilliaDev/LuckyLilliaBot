@@ -25,12 +25,32 @@ const MARGIN = 10_000
 const PER_CHANNEL = 20
 const REF_LIMIT = 2000
 const REF_TTL = 60 * 60_000
+const AUTHOR_LIMIT = 5000
+const CONTENTS_PER_CHANNEL = 300
+
+/** A message's words as a quote of it shows them: no tags (mentions, faces), no markdown marks, no spaces */
+export function contentKey(text: string): string {
+  return text.replace(/<\/?[a-zA-Z@!][^<>]*>/g, '').replace(/[\s*_`~#>]/g, '')
+}
+
+/** Who sent a message, as a quote of it needs: the platform's quote names no author */
+export interface RefAuthor {
+  id: string
+  name?: string
+  /** The bot itself */
+  self?: boolean
+}
 
 export class PassiveReplies {
   private channels = new Map<string, ReplyContext[]>()
   private byId = new Map<string, ReplyContext>()
   // A quote cites the REFIDX_ index of a message, not its id
   private refs = new Map<string, { ref: string; at: number }>()
+  // Who sent each REFIDX_ message, kept longer than the refs: a quote may cite a message of hours ago
+  private authors = new Map<string, RefAuthor>()
+  // The recent messages of each channel by their words: a quote of a message that quotes another names it by a
+  // TMP_ index of its own, found nowhere else, so only its words tell whose it was
+  private contents = new Map<string, { key: string; author: RefAuthor }[]>()
   private lastSweep = 0
 
   constructor(private now: () => number = Date.now) {}
@@ -97,6 +117,35 @@ export class PassiveReplies {
     this.refs.delete(messageId)
     this.refs.set(messageId, { ref, at: this.now() })
     while (this.refs.size > REF_LIMIT) this.refs.delete(this.refs.keys().next().value!)
+  }
+
+  /** Who sent the message of a REFIDX_ index, the bot's own messages included */
+  rememberAuthor(ref: string, author: RefAuthor) {
+    this.authors.delete(ref)
+    this.authors.set(ref, author)
+    while (this.authors.size > AUTHOR_LIMIT) this.authors.delete(this.authors.keys().next().value!)
+  }
+
+  authorOf(ref: string): RefAuthor | undefined {
+    return this.authors.get(ref)
+  }
+
+  rememberContent(channelId: string, content: string, author: RefAuthor) {
+    const key = contentKey(content)
+    if (!key) return
+    const list = this.contents.get(channelId) ?? []
+    list.push({ key, author })
+    if (list.length > CONTENTS_PER_CHANNEL) list.shift()
+    this.contents.set(channelId, list)
+  }
+
+  /** Who sent a recent message of the channel with these words; nobody when different people said them */
+  authorByContent(channelId: string, content: string): RefAuthor | undefined {
+    const key = contentKey(content)
+    if (!key) return
+    const found = this.contents.get(channelId)?.filter(entry => entry.key === key) ?? []
+    if (!found.length || new Set(found.map(entry => entry.author.id)).size > 1) return
+    return found.at(-1)!.author
   }
 
   refOf(messageId: string): string | undefined {

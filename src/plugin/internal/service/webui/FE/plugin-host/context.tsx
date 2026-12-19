@@ -5,6 +5,7 @@ import type { ApiOptions, WebUIContext } from '@luckylillia-dev/plugin-sdk/webui
 import { showToast } from '../components/common'
 import { pluginTitle } from '../components/plugins/meta'
 import { apiFetch, authorizedFetch, getToken } from '../utils/api'
+import { withBase } from '../utils/base'
 import { clearFailure, reportFailure } from './failures'
 import { usePluginList } from './pluginList'
 import { Contribution, useRegistry } from './registry'
@@ -36,8 +37,9 @@ export function pageKey(owner: string, builtin: boolean, id: string): string {
   return builtin ? id : `${owner}:${id}`
 }
 
+/** A root path of this instance with the login in the query: for event streams, images and links */
 export function withToken(path: string): string {
-  return `${path}${path.includes('?') ? '&' : '?'}token=${encodeURIComponent(getToken() ?? '')}`
+  return withBase(`${path}${path.includes('?') ? '&' : '?'}token=${encodeURIComponent(getToken() ?? '')}`)
 }
 
 /** Everything registered through it is passed to `track`, so that unloading the plugin removes it. */
@@ -126,6 +128,7 @@ export function createWebUIContext(owner: string, builtin: boolean, track: (disp
     },
     fetch: (path, init) => authorizedFetch(path, init),
     authUrl: withToken,
+    url: path => withBase(path),
     pageHref: (id, options = {}) => `#${pageKey(owner, builtin, id)}${options.fullscreen ? '?fullscreen' : ''}`,
     events(path, listeners) {
       const source = new EventSource(withToken(path))
@@ -197,7 +200,7 @@ export class PluginBoundary extends React.Component<BoundaryProps, { error: Erro
     if (this.state.error && passThrough !== undefined) return passThrough
     if (this.state.error) {
       const plugin = usePluginList.getState().plugins?.find(entry => entry.name === owner)
-      const text = `插件「${plugin ? pluginTitle(plugin) : owner}」的界面出错了：${this.state.error.message}`
+      const text = `插件 ${plugin ? pluginTitle(plugin) : owner} 界面渲染出错：${this.state.error.message}`
       if (inline) {
         return (
           <span className="inline-flex items-center gap-2 max-w-full text-xs text-red-500" title={text}>
@@ -209,8 +212,8 @@ export class PluginBoundary extends React.Component<BoundaryProps, { error: Erro
       }
       return (
         <div className="card p-4 text-sm space-y-2">
-          <p className="text-red-500">{text}</p>
-          <button type="button" onClick={this.retry} className="btn-glass text-xs px-3 py-1.5">重试</button>
+          <p className="text-red-500 break-words [overflow-wrap:anywhere]">{text}</p>
+          <button type="button" onClick={this.retry} className="btn-glass text-xs px-3 py-1.5 whitespace-nowrap">重试</button>
         </div>
       )
     }

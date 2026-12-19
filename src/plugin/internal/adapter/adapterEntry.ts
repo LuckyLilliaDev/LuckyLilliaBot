@@ -1,4 +1,5 @@
-import { Context, Plugin } from 'cordis'
+import { Context } from 'cordis'
+import type { Component } from 'cordis'
 import Schema from 'schemastery'
 import { Config as LLBotConfig } from '../../../common/types'
 
@@ -8,10 +9,10 @@ import { Config as LLBotConfig } from '../../../common/types'
  */
 export function adapterEntry<T extends { enable: boolean }>(
   name: string,
-  plugin: Plugin<T> & { inject: string[] },
+  plugin: Component<T> & { inject: string[] },
   Config: Schema,
   fromBotSettings: (config: LLBotConfig) => Partial<T> = () => ({}),
-): Plugin {
+): Component {
   return {
     name,
     inject: ['config', ...plugin.inject],

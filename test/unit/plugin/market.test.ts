@@ -4,10 +4,11 @@ import { open, stat } from 'node:fs/promises'
 import { createServer, Server } from 'node:http'
 import { AddressInfo } from 'node:net'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { Readable } from 'node:stream'
 import { crc32, createGzip, deflateRawSync, gzipSync } from 'node:zlib'
 import { Context, Fiber } from 'cordis'
-import TimerService from '@cordisjs/plugin-timer'
+import TimerService from '@cordisjs/timer'
 import { Hono } from 'hono'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PluginCategory } from '@luckylillia-dev/plugin-sdk'
@@ -15,6 +16,8 @@ import PluginService from '@/plugin/host'
 import { createMarketRoutes, Market, MarketError } from '@/plugin/internal/tool/market/index'
 import { readLocalPackage as readArchive } from '@/plugin/internal/tool/market/archive'
 import { Catalog } from '@/plugin/internal/tool/market/catalog'
+import { GitHubPackages } from '@/plugin/internal/tool/market/github'
+import type { GitHubSource } from '@/plugin/internal/tool/market/github-source'
 import {
   matches, PackageVersion, Packument, parseSpec, pickVersion, Registries, Registry, verify,
 } from '@/plugin/internal/tool/market/registry'
@@ -306,6 +309,7 @@ describe('local plugin archives', () => {
     [{ dependencies: { a: 12 } }, /dependencies/],
     [{ dependencies: { '../escape': '*' } }, /dependencies/],
     [{ bundleDependencies: ['../escape'] }, /bundleDependencies/],
+    [{ peerDependenciesMeta: { a: { optional: 'true' } } }, /peerDependenciesMeta/],
   ])('validates the local manifest before installing (%j)', async (manifest, error) => {
     await expect(readLocalPackage(zip(localFiles(manifest as Record<string, unknown>)), 'p.zip')).rejects.toThrow(error as RegExp)
   })
@@ -475,6 +479,7 @@ interface Publish {
   dependencies?: Record<string, string>
   optionalDependencies?: Record<string, string>
   peerDependencies?: Record<string, string>
+  peerDependenciesMeta?: Record<string, { optional?: boolean }>
   os?: string[]
   plugin?: boolean
   llbot?: unknown
@@ -499,7 +504,7 @@ const CATALOG = '@luckylillia-dev/market'
 async function startRegistry() {
   const documents = new Map<string, Packument>()
   const tarballs = new Map<string, Buffer>()
-  const entries = new Map<string, { name: string; title: string; description: string; author: { name: string; url?: string }; repository: string; category?: PluginCategory }>()
+  const entries = new Map<string, { name: string; title: string; description: string; author: { name: string; url?: string }; repository: string; category?: PluginCategory; github?: GitHubSource }>()
   const versions = new Map<string, string>()
   let catalogVersion = 0
   let catalogFailure = 0
@@ -552,6 +557,7 @@ async function startRegistry() {
       ...options.dependencies ? { dependencies: options.dependencies } : {},
       ...options.optionalDependencies ? { optionalDependencies: options.optionalDependencies } : {},
       ...options.peerDependencies ? { peerDependencies: options.peerDependencies } : {},
+      ...options.peerDependenciesMeta ? { peerDependenciesMeta: options.peerDependenciesMeta } : {},
       ...options.os ? { os: options.os } : {},
     }
     const files = { 'package.json': JSON.stringify(manifest), ...options.files }
@@ -591,6 +597,11 @@ async function startRegistry() {
 
   return {
     url, publish, requests,
+    github: (name: string, version: string, github: GitHubSource) => {
+      entries.set(name, { name, title: name, description: 'GitHub plugin', author: { name: 'Alice' }, repository: `https://github.com/example/${name.split('/').pop()}`, github })
+      versions.set(name, version)
+      publishCatalog()
+    },
     pin: (name: string, version: string) => { versions.set(name, version); publishCatalog() },
     unlist: (name: string) => { entries.delete(name); versions.delete(name); publishCatalog() },
     failCatalog: (status = 503) => { catalogFailure = status },
@@ -642,7 +653,8 @@ describe('the market', () => {
     ctx = new Context()
     await ctx.plugin(TimerService)
     pluginsFile = path.join(caseDir, 'plugins.json')
-    service = await ctx.plugin(PluginService, { file: pluginsFile, roots: [pluginRoot], trust: true })
+    service = ctx.plugin(PluginService, { file: pluginsFile, roots: [pluginRoot], trust: true })
+    await service
     market = new Market(ctx, new Registry(registry.url), pluginRoot)
   })
 
@@ -666,17 +678,145 @@ describe('the market', () => {
   const tarballRequests = () => registry.requests.filter(url => url.pathname.endsWith('.tgz') && !decodeURIComponent(url.pathname).startsWith(`/${CATALOG}/-/`))
   const catalogRequests = () => requestsFor(CATALOG).filter(url => decodeURIComponent(url.pathname) === `/${CATALOG}`)
   const installedVersion = (name: string) => JSON.parse(readFileSync(path.join(pluginRoot, name, 'package.json'), 'utf8')).version
+  const githubPackage = (name = PLUGIN, version = '2.0.0', fields: Record<string, unknown> = {}) => npmArchive([
+    { name: 'package.json', content: JSON.stringify({ name, version, type: 'module', main: 'index.js', llbot: {}, ...fields }) },
+    { name: 'index.js', content: "export function apply() { globalThis.__marketTest.push('github') }" },
+  ])
+  const useGitHub = (data: Buffer, version = '2.0.0', name = PLUGIN) => {
+    registry.github(name, version, { tag: `v${version}`, asset: 'plugin.tgz', integrity: `sha512-${createHash('sha512').update(data).digest('base64')}` })
+    const download = vi.fn(async () => new Response(data as unknown as BodyInit))
+    const npm = new Registry(registry.url)
+    market = new Market(ctx, npm, pluginRoot, new Catalog(npm), new GitHubPackages([], download))
+    return download
+  }
+
+  it('installs the catalog GitHub version when npm only has an older version, resolving npm dependencies', async () => {
+    const download = useGitHub(githubPackage(PLUGIN, '2.0.0', { dependencies: { a: '^1.0.0' } }))
+    const result = await market.install(PLUGIN)
+    expect(result.version).toBe('2.0.0')
+    expect(installedVersion(PLUGIN)).toBe('2.0.0')
+    expect(versionAt('node_modules', 'a')).toBe('1.0.0')
+    expect(download).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps npm first when the exact version and tarball exist', async () => {
+    const download = useGitHub(githubPackage(PLUGIN, '1.0.0'), '1.0.0')
+    expect((await market.install(PLUGIN)).version).toBe('1.0.0')
+    expect(download).not.toHaveBeenCalled()
+  })
+
+  it('falls back for npm package 404 and unavailable npm tarballs', async () => {
+    const download = useGitHub(githubPackage(PLUGIN, '1.0.0'), '1.0.0')
+    registry.failPackage(`${PLUGIN}/-/${PLUGIN}-1.0.0.tgz`, 503)
+    expect((await market.install(PLUGIN)).version).toBe('1.0.0')
+    expect(download).toHaveBeenCalledTimes(1)
+    const second = 'luckylillia-plugin-github-only'
+    const next = useGitHub(githubPackage(second), '2.0.0', second)
+    expect((await market.install(second)).version).toBe('2.0.0')
+    expect(next).toHaveBeenCalledTimes(1)
+  })
+
+  it('checks GitHub updates from the catalog without downloading a plugin archive or fetching its npm metadata', async () => {
+    await market.install(PLUGIN)
+    const download = useGitHub(githubPackage())
+    registry.failPackage(PLUGIN, 404)
+    const npmRequests = requestsFor(PLUGIN).length
+    expect((await market.updates())[PLUGIN]).toMatchObject({ update: '2.0.0' })
+    expect(download).not.toHaveBeenCalled()
+    expect(requestsFor(PLUGIN)).toHaveLength(npmRequests)
+    const checks = download.mock.calls.length
+    const later = Date.now() + 120_000
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(later)
+    try {
+      expect((await market.updates())[PLUGIN]).toMatchObject({ update: '2.0.0' })
+      expect(download).toHaveBeenCalledTimes(checks)
+    } finally { clock.mockRestore() }
+    await market.update(PLUGIN, '2.0.0', '1.0.0')
+    expect(download).toHaveBeenCalledTimes(1)
+    expect(installedVersion(PLUGIN)).toBe('2.0.0')
+    const calls = download.mock.calls.length
+    expect((await market.updates())[PLUGIN]).toEqual({ latest: '2.0.0' })
+    expect(download).toHaveBeenCalledTimes(calls)
+  })
+
+  it('defers GitHub dependency downloads until an npm plugin update is installed', async () => {
+    await market.install(PLUGIN)
+    const dependency = 'luckylillia-plugin-gh-dependency'
+    const download = useGitHub(githubPackage(dependency), '2.0.0', dependency)
+    registry.publish(PLUGIN, '2.0.0', { plugin: true, llbot: { dependencies: { [dependency]: '^2.0.0' } }, files: { 'index.js': 'export function apply() {}' } })
+    expect((await market.updates())[PLUGIN]).toMatchObject({ update: '2.0.0' })
+    expect(download).not.toHaveBeenCalled()
+    expect(requestsFor(dependency)).toEqual([])
+    await market.update(PLUGIN, '2.0.0', '1.0.0')
+    expect(download).toHaveBeenCalledTimes(1)
+    expect(installedVersion(dependency)).toBe('2.0.0')
+  })
+
+  it('still validates a GitHub update before replacing files when only its catalog version was checked', async () => {
+    await market.install(PLUGIN)
+    useGitHub(githubPackage(PLUGIN, '2.0.0', { peerDependencies: { '@luckylillia-dev/plugin-sdk': '^999.0.0' } }))
+    expect((await market.updates())[PLUGIN]).toMatchObject({ update: '2.0.0' })
+    await expect(market.update(PLUGIN, '2.0.0', '1.0.0')).rejects.toMatchObject({ status: 409 })
+    expect(installedVersion(PLUGIN)).toBe('1.0.0')
+  })
+
+  it('rejects GitHub hash and identity mismatches without replacing the installed plugin', async () => {
+    await market.install(PLUGIN)
+    const download = useGitHub(githubPackage())
+    download.mockResolvedValue(new Response('tampered'))
+    await expect(market.update(PLUGIN, '2.0.0', '1.0.0')).rejects.toThrow(/integrity|sha512/)
+    expect(installedVersion(PLUGIN)).toBe('1.0.0')
+    useGitHub(githubPackage('wrong-package'))
+    await expect(market.update(PLUGIN, '2.0.0', '1.0.0')).rejects.toThrow(/包名或版本/)
+    expect(installedVersion(PLUGIN)).toBe('1.0.0')
+  })
+
+  it('resolves GitHub-only plugin dependencies through the same source logic', async () => {
+    const dependency = 'luckylillia-plugin-gh-dependency'
+    const archive = githubPackage(dependency)
+    const download = useGitHub(archive, '2.0.0', dependency)
+    registry.publish(PLUGIN, '2.0.0', { plugin: true, llbot: { dependencies: { [dependency]: '^2.0.0' } }, files: { 'index.js': 'export function apply() {}' } })
+    await market.install(PLUGIN)
+    expect(installedVersion(dependency)).toBe('2.0.0')
+    expect(download).toHaveBeenCalledTimes(1)
+  })
+
+  it('tries path-prefixed mirrors in order, then GitHub direct, with no authorization headers', async () => {
+    const archive = githubPackage()
+    useGitHub(archive)
+    const npm = new Registry(registry.url)
+    const fetch = vi.fn(async (url: string) => url.startsWith('https://github.com/')
+      ? new Response(archive as unknown as BodyInit) : new Response(null, { status: 503 }))
+    market = new Market(ctx, npm, pluginRoot, new Catalog(npm), new GitHubPackages(['https://mirror.example/github/', 'https://second.example/'], fetch))
+    await market.install(PLUGIN)
+    const official = `https://github.com/example/${PLUGIN}/releases/download/v2.0.0/plugin.tgz`
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(['https://mirror.example/github/' + official, 'https://second.example/' + official, official])
+    for (const call of fetch.mock.calls) expect((call as unknown as [string, RequestInit])[1].headers).toEqual({ Accept: 'application/octet-stream' })
+  })
+
+  it('does not fall back to a different publication on npm integrity failure or permission denial', async () => {
+    const download = useGitHub(githubPackage())
+    registry.failPackage(PLUGIN, 403)
+    await expect(market.install(PLUGIN)).rejects.toThrow('403')
+    expect(download).not.toHaveBeenCalled()
+    registry.failPackage(PLUGIN, 0)
+    registry.publish(PLUGIN, '2.0.0', { plugin: true, corrupt: true, files: { 'index.js': 'export function apply() {}' } })
+    const second = useGitHub(githubPackage())
+    await expect(market.install(PLUGIN)).rejects.toThrow('sha512')
+    expect(second).not.toHaveBeenCalled()
+  })
   const installLocal = (data: Buffer, filename: string) => market.installLocal(saveLocalArchive(data), filename)
   const BUILTIN = '@luckylillia-dev/plugin-example'
   const setupBuiltin = async () => {
     await service?.dispose()
-    service = await ctx.plugin(PluginService, {
+    service = ctx.plugin(PluginService, {
       file: pluginsFile, roots: [pluginRoot], trust: true, builtins: [{
         name: 'builtin:example', title: '示例内置插件', manifest: {},
         npm: { name: BUILTIN, version: '1.0.0', abi: 1 },
         plugin: { apply() { globalThis.__marketTest.push('bundled') } },
       }],
     })
+    await service
     market = new Market(ctx, new Registry(registry.url), pluginRoot)
     return ctx.plugins.list().find(entry => entry.name === 'builtin:example')!
   }
@@ -689,24 +829,44 @@ describe('the market', () => {
     const peer = new Context()
     await peer.plugin(TimerService)
     const file = path.join(path.dirname(pluginRoot), instance, 'plugins.json')
-    otherServices.push(await peer.plugin(PluginService, { file, roots: [pluginRoot], trust: true, ...extra }))
+    const plugins = peer.plugin(PluginService, { file, roots: [pluginRoot], trust: true, ...extra })
+    otherServices.push(plugins)
+    await plugins
     return { ctx: peer, file, market: new Market(peer, new Registry(registry.url), pluginRoot) }
   }
 
   describe('explicit startup package requests', () => {
-    it('installs multiple unlisted npm plugins and their required plugins, trusting dependencies before consumers', async () => {
-      publishPlugin('@example/provider', {}, '1.0.0', { listed: false })
-      publishPlugin('@example/consumer', { '@example/provider': '^1.0.0' }, '1.0.0', { listed: false })
-      registry.failCatalog()
+    it('installs the catalog versions of requested plugins and their required plugins, trusting dependencies before consumers', async () => {
+      publishPlugin('@example/provider', {}, '1.0.0')
+      publishPlugin('@example/consumer', { '@example/provider': '^1.0.0' }, '1.0.0')
       await startRequestedPlugins(ctx, ['@example/consumer', PLUGIN], market)
       expect(ctx.plugins.list()).toHaveLength(3)
       expect(ctx.plugins.list().every(entry => entry.state === 'active' && entry.trusted && !entry.disabled)).toBe(true)
-      expect(catalogRequests()).toEqual([])
       expect(JSON.parse(readFileSync(pluginsFile, 'utf8')).trusted).toEqual(expect.arrayContaining(['@example/provider', '@example/consumer', PLUGIN]))
     })
 
+    it('installs the version the catalog pins, not npm latest, so a consumer needing it finds it installed', async () => {
+      publishPlugin('@example/provider', {}, '1.1.2')
+      // npm's latest falls behind the catalog: the catalog version is what the market installs
+      publishPlugin('@example/provider', {}, '1.0.4', { pinnedVersion: '1.1.2' })
+      publishPlugin('@example/consumer', { '@example/provider': '^1.1.2' }, '1.0.0')
+      await startRequestedPlugins(ctx, ['@example/provider', '@example/consumer'], market)
+      expect(installedVersion('@example/provider')).toBe('1.1.2')
+      expect(installedVersion('@example/consumer')).toBe('1.0.0')
+      expect(ctx.plugins.list().filter(entry => entry.name.startsWith('@example/')).every(entry => entry.state === 'active')).toBe(true)
+    })
+
+    it('refuses a package the catalog does not list, and stops when the catalog cannot be loaded', async () => {
+      publishPlugin('@example/private', {}, '1.0.0', { listed: false })
+      await expect(market.ensureRequested('@example/private')).rejects.toThrow('not found in the plugin market list')
+      expect(existsSync(path.join(pluginRoot, '@example/private'))).toBe(false)
+      registry.failCatalog()
+      await expect(market.ensureRequested(PLUGIN)).rejects.toThrow()
+      expect(existsSync(dir())).toBe(false)
+    })
+
     it('reuses installed versions and retains per-entry configuration and multi-entry enable choices without network', async () => {
-      publishPlugin('@example/saved', {}, '1.0.0', { listed: false, files: { 'index.js': "import Schema from 'schemastery'; export const Config = Schema.object({ secret: Schema.string() }); export function apply() {}" } })
+      publishPlugin('@example/saved', {}, '1.0.0', { files: { 'index.js': "import Schema from 'schemastery'; export const Config = Schema.object({ secret: Schema.string() }); export function apply() {}" } })
       await market.ensureRequested('@example/saved')
       const original = ctx.plugins.list().find(entry => entry.name === '@example/saved')!
       await ctx.plugins.updateConfig(original.id, { secret: 'retained' })
@@ -724,7 +884,7 @@ describe('the market', () => {
     })
 
     it('restores retained settings and the original entry id when installing a requested package again', async () => {
-      publishPlugin('@example/retained', {}, '1.0.0', { listed: false })
+      publishPlugin('@example/retained', {}, '1.0.0')
       await startRequestedPlugins(ctx, ['@example/retained'], market)
       const original = ctx.plugins.list().find(entry => entry.name === '@example/retained')!
       await ctx.plugins.updateConfig(original.id, { secret: 'preserve-me' })
@@ -734,19 +894,23 @@ describe('the market', () => {
       expect(ctx.plugins.entrySettings('@example/retained')?.config).toEqual({ secret: 'preserve-me' })
     })
 
-    it('selects a compatible npm release and refuses incompatible installed dependencies without changing them', async () => {
-      publishPlugin('@example/provider', {}, '1.0.0', { listed: false })
-      publishPlugin('@example/provider', {}, '2.0.0', { listed: false, peerDependencies: { '@luckylillia-dev/plugin-sdk': '>=999.0.0' } })
+    it('refuses a catalog version that cannot run on this bot and incompatible installed dependencies without changing them', async () => {
+      publishPlugin('@example/future', {}, '1.0.0')
+      publishPlugin('@example/future', {}, '2.0.0', { peerDependencies: { '@luckylillia-dev/plugin-sdk': '>=999.0.0' } })
+      // No falling back to an older npm release the catalog does not list
+      await expect(market.ensureRequested('@example/future')).rejects.toThrow('cannot run on this bot')
+      expect(existsSync(path.join(pluginRoot, '@example/future'))).toBe(false)
+      publishPlugin('@example/provider', {}, '1.0.0')
       await startRequestedPlugins(ctx, ['@example/provider'], market)
       expect(installedVersion('@example/provider')).toBe('1.0.0')
-      publishPlugin('@example/consumer', { '@example/provider': '^2.0.0' }, '1.0.0', { listed: false })
+      publishPlugin('@example/consumer', { '@example/provider': '^2.0.0' }, '1.0.0')
       await expect(startRequestedPlugins(ctx, ['@example/consumer'], market)).rejects.toThrow('already installed')
       expect(existsSync(path.join(pluginRoot, '@example/consumer'))).toBe(false)
       expect(installedVersion('@example/provider')).toBe('1.0.0')
     })
 
     it('reports failed requested plugins while still attempting independent requests', async () => {
-      publishPlugin('@example/broken', {}, '1.0.0', { listed: false, files: { 'index.js': "export function apply() { throw new Error('startup failed') }" } })
+      publishPlugin('@example/broken', {}, '1.0.0', { files: { 'index.js': "export function apply() { throw new Error('startup failed') }" } })
       await expect(startRequestedPlugins(ctx, ['@example/broken', PLUGIN], market)).rejects.toThrow('@example/broken')
       expect(status()).toMatchObject({ state: 'active', trusted: true })
     })
@@ -856,6 +1020,7 @@ describe('the market', () => {
   it('does not double reload a peer that also enables development HMR', async () => {
     publishPlugin(PLUGIN, {}, '1.0.0', { files: { 'index.js': coordinatedCode('old') } })
     await market.install(PLUGIN)
+    await ctx.plugins.disable(status()!.id)
     const peer = await peerInstance('hmr-instance', { hmr: true })
     await peer.ctx.plugins.enable(peer.ctx.plugins.list().find(entry => entry.name === PLUGIN)!.id, { trust: true })
     publishPlugin(PLUGIN, {}, '1.1.0', { files: { 'index.js': coordinatedCode('new') } })
@@ -874,7 +1039,7 @@ describe('the market', () => {
         })
       }
     ` } })
-    await market.install(PLUGIN)
+    await market.ensureRequested(PLUGIN)
     const peer = await peerInstance('stopped-instance')
     const other = peer.ctx.plugins.list().find(entry => entry.name === PLUGIN)!
     await peer.ctx.plugins.enable(other.id, { trust: true })
@@ -1136,6 +1301,51 @@ describe('the market', () => {
     expect(catalogRequests()).toEqual([])
   })
 
+  it.each(['npm', 'github', 'local'])('loads transitive required peers installed from %s without downloading optional or host peers', async source => {
+    registry.publish('peer-provider', '1.0.0', { files: { 'index.js': "export default 'peer-loaded'" } })
+    registry.publish('peer-consumer', '1.0.0', {
+      peerDependencies: { 'peer-provider': '^1.0.0', 'optional-peer': '*', cordis: '*' },
+      peerDependenciesMeta: { 'optional-peer': { optional: true } },
+      files: { 'index.js': "export { default } from 'peer-provider'" },
+    })
+    const manifest = { name: PLUGIN, dependencies: { 'peer-consumer': '^1.0.0' } }
+    if (source === 'github') {
+      useGitHub(githubPackage(PLUGIN, '2.0.0', manifest))
+      await market.install(PLUGIN)
+    } else if (source === 'local') {
+      await installLocal(npmArchive(localFiles(manifest)), 'p.tgz')
+    } else {
+      registry.publish(PLUGIN, '2.0.0', { plugin: true, dependencies: manifest.dependencies, files: { 'index.js': 'export function apply() {}' } })
+      await market.install(PLUGIN)
+    }
+    const loaded = await import(pathToFileURL(dir('node_modules/peer-consumer/index.js')).href)
+    expect(loaded.default).toBe('peer-loaded')
+    expect(versionAt('node_modules/peer-provider')).toBe('1.0.0')
+    expect(requestsFor('optional-peer')).toEqual([])
+    expect(requestsFor('cordis')).toEqual([])
+  })
+
+  it('resolves required peers with bundleDependencies true and reuses the root for a peer cycle', async () => {
+    registry.publish('peer-library', '1.0.0', {
+      peerDependencies: { [PLUGIN]: '^1.0.0' },
+      files: { 'index.js': 'export default 42' },
+    })
+    const outcome = await installLocal(npmArchive(localFiles({
+      name: PLUGIN, bundleDependencies: true, peerDependencies: { 'peer-library': '^1.0.0' },
+    })), 'p.tgz')
+    expect(outcome.packages).toBe(2)
+    expect(versionAt('node_modules/peer-library')).toBe('1.0.0')
+    expect(existsSync(dir('node_modules', PLUGIN))).toBe(false)
+  })
+
+  it('fails before replacing an installed plugin when a required peer is unavailable', async () => {
+    await market.install(PLUGIN)
+    await expect(installLocal(npmArchive(localFiles({
+      name: PLUGIN, version: '2.0.0', peerDependencies: { 'missing-peer': '^1.0.0' },
+    })), 'p.tgz')).rejects.toThrow()
+    expect(versionAt()).toBe('1.0.0')
+  })
+
   it('preserves bundled npm dependencies in local archives without downloading them', async () => {
     const outcome = await installLocal(npmArchive(localFiles({
       name: PLUGIN, dependencies: { bundled: '^1.0.0' }, bundleDependencies: ['bundled'],
@@ -1155,8 +1365,11 @@ describe('the market', () => {
     const outcome = await installLocal(zip(localFiles({
       name: PLUGIN, version: '4.0.0', llbot: { dependencies: { [provider]: '^1.0.0' } }, dependencies: { [provider]: '^1.0.0' },
     })), 'p.zip')
-    expect(outcome.dependencies).toEqual([expect.objectContaining({ name: provider, version: '1.0.0' })])
-    expect(ctx.plugins.list().find(entry => entry.name === provider)?.disabled).toBe(true)
+    expect(outcome.dependencies).toEqual([expect.objectContaining({
+      name: provider, version: '1.0.0', enable: { status: 'enabled', state: 'active' },
+    })])
+    expect(ctx.plugins.list().find(entry => entry.name === provider)).toMatchObject({ disabled: false, trusted: true, state: 'active' })
+    expect(status()).toMatchObject({ disabled: true, trusted: false })
     expect(installedVersion(provider)).toBe('1.0.0')
     expect(versionAt()).toBe('4.0.0')
     expect(existsSync(dir('node_modules', provider))).toBe(false)
@@ -1367,10 +1580,10 @@ describe('the market', () => {
     expect(existsSync(dir('node_modules', 'cordis'))).toBe(false)
     expect(existsSync(dir('node_modules', 'schemastery'))).toBe(false)
     expect(existsSync(dir('node_modules', 'native-x'))).toBe(false)
-    // A first install is listed switched off, like any package put there by hand
+    // A first online install trusts and enables the package immediately on the requesting instance
     expect(outcome.entries).toEqual([status()!.id])
-    expect(status()).toMatchObject({ disabled: true, version: '1.0.0' })
-    await ctx.plugins.enable(status()!.id, { trust: true })
+    expect(outcome.enable).toEqual({ status: 'enabled', state: 'active' })
+    expect(status()).toMatchObject({ disabled: false, trusted: true, state: 'active', version: '1.0.0' })
     expect(globalThis.__marketTest).toEqual(['v1:a1+c1,b1+c2+a1+c1'])
     expect(market.installed()).toEqual([expect.objectContaining({ name: PLUGIN, version: '1.0.0', managed: true })])
   })
@@ -1382,7 +1595,7 @@ describe('the market', () => {
     expect(versionAt('node_modules', 'b', 'node_modules', 'c')).toBe('2.0.0')
   })
 
-  it('takes a catalog version a lagging mirror has not synced yet from the next registry', async () => {
+  it('takes a catalog version a lagging mirror has not synced yet from the main registry', async () => {
     const lagging = await startRegistry()
     try {
       // The mirror already lists 2.0.0 in its catalog copy but only has 1.0.0 of the package itself
@@ -1391,7 +1604,8 @@ describe('the market', () => {
       registry.publish(PLUGIN, '2.0.0', {
         plugin: true, dependencies: { a: '^1.0.0', b: '^1.0.0' }, files: { 'index.js': pluginCode('v2') },
       })
-      market = new Market(ctx, new Registries([lagging.url, registry.url]), pluginRoot)
+      // npm is the main registry, the mirror is asked first for what gets installed
+      market = new Market(ctx, new Registries([registry.url, lagging.url]), pluginRoot)
       expect(await market.install(PLUGIN)).toMatchObject({ name: PLUGIN, version: '2.0.0' })
       expect(versionAt()).toBe('2.0.0')
       // Dependencies the mirror does not have at all came from npm too
@@ -1402,7 +1616,7 @@ describe('the market', () => {
     }
   })
 
-  it('installs recursive plugin dependencies as separate disabled entries, keeping npm libraries local', async () => {
+  it('installs recursive plugin dependencies and enables them before the consumer, keeping npm libraries local', async () => {
     const provider = 'lucky-lillia-aiprovider'
     const engine = '@example/luckylillia-plugin-engine'
     publishPlugin(engine)
@@ -1413,8 +1627,12 @@ describe('the market', () => {
     expect(outcome.dependencies?.map(pkg => pkg.name)).toEqual([engine, provider])
     expect(outcome.dependencies).toEqual([engine, provider].map(name => expect.objectContaining({
       name, version: '1.0.0', entries: [ctx.plugins.list().find(entry => entry.name === name)!.id],
+      enable: { status: 'enabled', state: 'active' },
     })))
-    expect(ctx.plugins.list().filter(entry => !entry.builtin)).toEqual(expect.arrayContaining([engine, provider, PLUGIN].map(name => expect.objectContaining({ name, disabled: true }))))
+    expect(outcome.enable).toEqual({ status: 'enabled', state: 'active' })
+    expect(ctx.plugins.list().filter(entry => !entry.builtin)).toEqual(expect.arrayContaining([engine, provider, PLUGIN].map(name => expect.objectContaining({
+      name, disabled: false, trusted: true, state: 'active',
+    }))))
     expect(market.installed().map(pkg => pkg.name).sort()).toEqual([engine, provider, PLUGIN].sort())
     expect(installedVersion(engine)).toBe('1.0.0')
     expect(installedVersion(provider)).toBe('1.0.0')
@@ -1422,6 +1640,39 @@ describe('the market', () => {
     expect(versionAt('node_modules', 'b')).toBe('1.0.0')
     expect(existsSync(dir('node_modules', provider))).toBe(false)
     expect(existsSync(path.join(pluginRoot, provider, 'node_modules', engine))).toBe(false)
+  })
+
+  it('trusts and enables online installs only on the requesting instance, keeping peers disabled and untrusted', async () => {
+    const peer = await peerInstance('online-install-peer')
+    const outcome = await market.install(PLUGIN)
+    expect(outcome.enable).toEqual({ status: 'enabled', state: 'active' })
+    expect(status()).toMatchObject({ disabled: false, trusted: true, state: 'active' })
+    expect(peer.ctx.plugins.list().find(entry => entry.name === PLUGIN)).toMatchObject({ disabled: true, trusted: false })
+  })
+
+  it('reports startup failures in outcome.enable without failing an online install', async () => {
+    publishPlugin(PLUGIN, {}, '1.0.0', { files: { 'index.js': "export function apply() { throw new Error('boom on start') }" } })
+    const outcome = await market.install(PLUGIN)
+    expect(outcome).toMatchObject({
+      name: PLUGIN, version: '1.0.0',
+      enable: { status: 'failed', state: 'failed', error: expect.stringContaining('boom on start') },
+    })
+    expect(status()).toMatchObject({ disabled: false, trusted: true, state: 'failed', error: expect.stringContaining('boom on start') })
+  })
+
+  it('keeps a disabled plugin disabled during market.update while auto-enabling newly added catalog dependencies', async () => {
+    await market.install(PLUGIN)
+    await ctx.plugins.disable(status()!.id)
+    const dependency = 'luckylillia-plugin-added-on-update'
+    publishPlugin(dependency)
+    publishPlugin(PLUGIN, { [dependency]: '^1.0.0' }, '2.0.0')
+    const outcome = await market.update(PLUGIN, '2.0.0', '1.0.0')
+    expect(outcome.enable).toBeUndefined()
+    expect(outcome.dependencies).toEqual([expect.objectContaining({
+      name: dependency, version: '1.0.0', enable: { status: 'enabled', state: 'active' },
+    })])
+    expect(status()).toMatchObject({ disabled: true, version: '2.0.0' })
+    expect(ctx.plugins.list().find(entry => entry.name === dependency)).toMatchObject({ disabled: false, trusted: true, state: 'active' })
   })
 
   it('uses the pinned common plugin version across a diamond and downloads it once', async () => {
@@ -1978,21 +2229,44 @@ describe('the market', () => {
     await service!.dispose()
     ctx = new Context()
     await ctx.plugin(TimerService)
-    service = await ctx.plugin(PluginService, { file: pluginsFile, roots: [pluginRoot], trust: true })
+    service = ctx.plugin(PluginService, { file: pluginsFile, roots: [pluginRoot], trust: true })
+    await service
     market = new Market(ctx, new Registry(registry.url), pluginRoot)
     expect(ctx.plugins.list()).toEqual([])
     const result = await market.install(name)
     expect(result.entries).toEqual([first.id, second.id])
+    expect(result.enable).toEqual({ status: 'enabled', state: 'active' })
     expect(ctx.plugins.list().filter(entry => entry.name === name).map(entry => ({ id: entry.id, disabled: entry.disabled, trusted: entry.trusted })))
-      .toEqual([{ id: first.id, disabled: true, trusted: false }, { id: second.id, disabled: true, trusted: false }])
+      .toEqual([{ id: first.id, disabled: false, trusted: true }, { id: second.id, disabled: true, trusted: true }])
     const restored = JSON.parse(readFileSync(pluginsFile, 'utf8'))
-    expect(restored.entries).toEqual(saved)
+    expect(restored.entries).toEqual([
+      expect.objectContaining({ id: first.id, name, config: { token: 'secret-one', n: 7 }, scope: { platforms: ['qq'], guilds: { mode: 'allow', ids: ['qq:group'] } } }),
+      saved[1],
+    ])
+    expect(restored.entries[0].disabled).toBeUndefined()
+    expect(restored.trusted).toEqual([name])
     expect(restored.retained).toBeUndefined()
-    await expect(ctx.plugins.enable(first.id)).rejects.toMatchObject({ name: 'Error', message: expect.stringContaining('trust') })
     const description = await ctx.plugins.describe(first.id)
     expect(JSON.stringify(description)).not.toContain('secret-one')
-    await ctx.plugins.enable(first.id, { trust: true })
     expect(ctx.plugins.get(first.id).state).toBe('active')
+  })
+
+  it('keeps retained entries disabled and untrusted when reinstalled from a local archive', async () => {
+    const name = 'luckylillia-plugin-local-retained'
+    const files = localFiles({ name, version: '1.0.0' })
+    await installLocal(zip(files), 'local.zip')
+    const first = ctx.plugins.list().find(entry => entry.name === name)!
+    await ctx.plugins.enable(first.id, { trust: true })
+    await market.uninstall(name, { keepConfig: true })
+    expect(JSON.parse(readFileSync(pluginsFile, 'utf8')).trusted).toEqual([])
+
+    const result = await installLocal(zip(files), 'local.zip')
+    expect(result.entries).toEqual([first.id])
+    expect(result.enable).toBeUndefined()
+    expect(ctx.plugins.get(first.id)).toMatchObject({ disabled: true, trusted: false })
+    await expect(ctx.plugins.enable(first.id)).rejects.toMatchObject({ name: 'Error', message: expect.stringContaining('trust') })
+    await ctx.plugins.enable(first.id, { trust: true })
+    expect(ctx.plugins.get(first.id)).toMatchObject({ disabled: false, trusted: true, state: 'active' })
   })
 
   it.each([undefined, false])('removes configs permanently when keepConfig is %s', async keepConfig => {

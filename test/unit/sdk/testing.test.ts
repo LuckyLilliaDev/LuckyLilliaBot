@@ -80,4 +80,22 @@ describe('the plugin test kit', () => {
     expect(await bot.receive('/inspect<img src="https://example.com/picture.png"/>')).toEqual(['<img src="https://example.com/picture.png"/>'])
     expect(await bot.receive('/inspect')).toEqual(['后续插件收到：/inspect'])
   })
+
+  it('runs a plugin that injects timer, as the SDK README has plugins do, and ends its timers with it', async () => {
+    app = await bundled.createTestApp()
+    let fired = 0
+    const armed = app.ctx.plugin({ inject: ['timer'], apply(ctx: Context) {
+      ctx.timer.setTimeout(() => { fired++ }, 20)
+      ctx.timer.timeout(() => { fired += 10 }, 20)
+    } })
+    await armed
+    await armed.dispose()
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(fired).toBe(0)
+    const running = app.ctx.plugin({ inject: ['timer'], apply(ctx: Context) {
+      ctx.timer.setTimeout(() => { fired++ }, 5)
+    } })
+    await running
+    await vi.waitFor(() => expect(fired).toBe(1))
+  })
 })

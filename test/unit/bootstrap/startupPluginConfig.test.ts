@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { Context } from 'cordis'
-import TimerService from '@cordisjs/plugin-timer'
+import TimerService from '@cordisjs/timer'
 import Schema from 'schemastery'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import PluginService, { type BuiltinPlugin } from '@/plugin/host'
@@ -202,7 +202,7 @@ describe('applying --plugin-config during startup', () => {
 
     const configs = startupPluginConfigs(['--plugin-config', 'satori:prt=5500'])
     await expect(startRequestedPlugins(ctx, [], undefined, configs))
-      .rejects.toThrow(/没有配置项「prt」.*port（监听端口）/)
+      .rejects.toThrow(/没有配置项 prt.*port（监听端口）/)
     const status = ctx.plugins.list().find(item => item.name === 'builtin:satori')
     expect(status?.disabled).toBe(true)
   })

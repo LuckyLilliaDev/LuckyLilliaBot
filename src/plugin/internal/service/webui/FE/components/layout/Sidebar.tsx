@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useRef, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import GlassLens from '../common/GlassLens'
 import { X, ChevronLeft, ChevronRight, LucideIcon } from 'lucide-react'
 import AccountsCard from './AccountsCard'
@@ -13,6 +13,7 @@ interface SidebarProps {
   onToggleCollapse?: () => void;
   /** Every entry: the pages of plugins, the WebUI's own included, in sidebar order. */
   pluginPages?: { id: string; title: string; icon: LucideIcon; badge?: boolean }[];
+  hideAccounts?: boolean;
 }
 
 const Sidebar: React.FC<SidebarProps> = ({
@@ -23,11 +24,20 @@ const Sidebar: React.FC<SidebarProps> = ({
   collapsed = false,
   onToggleCollapse,
   pluginPages = [],
+  hideAccounts = false,
 }) => {
   const menuItems = pluginPages.map(page => ({ id: page.id, icon: page.icon, label: page.title, badge: page.badge }))
 
   const navRef = useRef<HTMLElement>(null)
   const [indicator, setIndicator] = useState<{ top: number; height: number } | null>(null)
+  const [wide, setWide] = useState(() => typeof window !== 'undefined' && window.matchMedia('(min-width: 48rem)').matches)
+
+  useEffect(() => {
+    const media = window.matchMedia('(min-width: 48rem)')
+    const change = () => setWide(media.matches)
+    media.addEventListener('change', change)
+    return () => media.removeEventListener('change', change)
+  }, [])
 
   // Recompute when the item set changes too, not only on tab switch: toggling a plugin adds/removes an
   // entry, which shifts the others, and a stale indicator would float in the gap the moved item left.
@@ -56,21 +66,25 @@ const Sidebar: React.FC<SidebarProps> = ({
       )}
       
       {/* 侧边栏 */}
-      <div className={`
-        fixed top-3 bottom-3 left-3 z-50
-        w-64 glass glass-regular r-window flex flex-col overflow-hidden
-        transform transition-all duration-300 ease-in-out
-        ${isOpen ? 'translate-x-0' : '-translate-x-[110%]'}
-        ${collapsed ? 'md:-translate-x-[110%]' : 'md:translate-x-0'}
-      `}>
-        <GlassLens />
+      <div
+        className={`
+          sidebar-drawer fixed top-3 bottom-3 left-3 z-50
+          w-64 max-w-[calc(100vw-1.5rem)] r-window flex flex-col overflow-hidden
+          ${wide ? 'glass glass-regular' : 'bg-white dark:bg-neutral-900 shadow-2xl border border-black/10 dark:border-white/10'}
+          transform transition-all duration-300 ease-in-out
+          ${isOpen ? 'translate-x-0' : '-translate-x-[110%]'}
+          ${collapsed ? 'md:-translate-x-[110%]' : 'md:translate-x-0'}
+        `}
+        style={wide ? undefined : { backgroundColor: 'rgb(var(--glass-tint))' }}
+      >
+        {wide && <GlassLens />}
         {/* Logo */}
         <div className='p-5 relative'>
           <div className='flex items-center gap-4'>
             <div className='w-12 h-12 rounded-2xl overflow-hidden shadow-lg flex-shrink-0'>
               <img
-                src='/logo-128.webp'
-                srcSet='/logo-64.webp 64w, /logo-128.webp 128w, /logo-192.webp 192w, /logo-256.webp 256w'
+                src='logo-128.webp'
+                srcSet='logo-64.webp 64w, logo-128.webp 128w, logo-192.webp 192w, logo-256.webp 256w'
                 sizes='48px'
                 alt='Logo'
                 className='w-full h-full object-cover'
@@ -78,7 +92,6 @@ const Sidebar: React.FC<SidebarProps> = ({
             </div>
             <div className='flex-1 min-w-0'>
               <h1 className='text-xl font-bold text-theme truncate'>LLBot</h1>
-              <p className='text-xs text-theme-muted'>WebUI</p>
             </div>
             {/* 移动端关闭按钮 */}
             <button 
@@ -103,7 +116,10 @@ const Sidebar: React.FC<SidebarProps> = ({
 
         {/* Navigation. One highlight pill slides between items instead of each
             item painting its own, so a tab change reads as the highlight moving. */}
-        <nav ref={navRef} className='relative flex-1 flex flex-col gap-1 px-3 py-2 overflow-y-auto'>
+        <nav
+          ref={navRef}
+          className='relative flex-1 flex flex-col gap-1 px-3 py-2 overflow-y-auto overscroll-contain scrollbar-none'
+        >
           {indicator && (
             <span
               aria-hidden='true'
@@ -123,8 +139,8 @@ const Sidebar: React.FC<SidebarProps> = ({
                   isActive ? 'text-white' : 'text-theme-secondary hover:text-theme hover:bg-theme-item-hover'
                 }`}
               >
-                <Icon size={20} />
-                <span className='font-medium'>{item.label}</span>
+                <Icon size={20} className='shrink-0' />
+                <span className='font-medium truncate'>{item.label}</span>
                 {item.badge && (
                   <span
                     aria-label='有可用更新'
@@ -138,7 +154,7 @@ const Sidebar: React.FC<SidebarProps> = ({
         </nav>
 
         <div className="px-3 py-2 empty:hidden"><SlotOutlet name="sidebar.footer" /></div>
-        <AccountsCard />
+        {!hideAccounts && <AccountsCard />}
       </div>
 
       {/* 桌面端展开按钮 - 当侧边栏收起时显示 */}

@@ -6,7 +6,7 @@ import { DATA_DIR } from '@/common/globalVars'
 import { configPaths, INSTANCE_FILES, LEGACY_ACCOUNT_FILE, legacyPaths } from '@/common/configPaths'
 import { DEFAULT_INSTANCE, instancesDir } from '@/common/instance'
 import { JsonFile } from '@/common/jsonFile'
-import { mergeNewProperties } from '@/common/utils'
+import { mergeNewProperties } from '@/common/utils/misc'
 import { newEntryId, PluginEntry, PluginsFile } from '../../plugin/host/store'
 import { adapterDefaults } from './defaultConfig'
 import { ADAPTER_ENTRIES, ADAPTER_KEYS, templateConfig, upgradeConfig } from './upgrade'
@@ -43,9 +43,8 @@ export function migrateToInstances(log: MigrationLog) {
   const instanceWide = readJson(log, path.join(legacyPaths.configDir(), 'global', 'settings.json'))
   const email = newest(readJson(log, legacyPaths.email()), readJson(log, path.join(legacyPaths.configDir(), 'global', 'email.json')))
   const plugins = newest(readJson(log, legacyPaths.pluginsFile()), readJson(log, path.join(legacyPaths.configDir(), 'global', 'plugins.json')))
-  const token = existsSync(legacyPaths.webuiToken()) ? legacyPaths.webuiToken() : undefined
   const pluginData = existsSync(legacyPaths.pluginData()) ? legacyPaths.pluginData() : undefined
-  if (!accounts.length && !instanceWide && !email && !plugins && !token && !pluginData) return
+  if (!accounts.length && !instanceWide && !email && !plugins && !pluginData) return
 
   const baseline = accounts[0] ?? (instanceWide && { ...instanceWide, uin: '' })
   const instances: { name: string; settings?: Dict; from?: string }[] = [
@@ -67,17 +66,16 @@ export function migrateToInstances(log: MigrationLog) {
     if (settings) writeJson(path.join(dir, INSTANCE_FILES.settings), settings)
     if (email) writeJson(path.join(dir, INSTANCE_FILES.email), email.value)
     writeJson(path.join(dir, INSTANCE_FILES.plugins), keepLoginMethod(plugins?.value))
-    if (token) copyFileSync(token, path.join(dir, INSTANCE_FILES.webuiToken))
   }
   if (pluginData) renameSync(pluginData, path.join(staging, DEFAULT_INSTANCE, INSTANCE_FILES.pluginData))
   renameSync(staging, instancesDir())
 
+  // data/webui_token.txt stays at data/ root: it is the single WebUI password shared by all instances
   const sources = new Set([
     ...accounts.flatMap(account => account.sources),
     ...(instanceWide?.sources ?? []),
     ...(email?.sources ?? []),
     ...(plugins?.sources ?? []),
-    ...(token ? [token] : []),
   ])
   // The unreleased layout goes as a whole, whatever in it was not carried over (the per-account overrides)
   const configDir = legacyPaths.configDir()
@@ -90,10 +88,10 @@ export function migrateToInstances(log: MigrationLog) {
   for (const { name, from } of instances) {
     const what = from ? `QQ ${from} 的配置` : '没有登录过的旧配置'
     log.info(`已把${what}迁到实例 ${name}（data/instances/${name}/）`)
-    if (name !== DEFAULT_INSTANCE) log.info(`QQ ${name} 的配置和 ${DEFAULT_INSTANCE} 不同，单独放在实例 ${name}：用 -q ${name} 或 --instance ${name} 启动就会用它`)
+    if (name !== DEFAULT_INSTANCE) log.info(`QQ ${name} 的配置和 ${DEFAULT_INSTANCE} 不同，单独放在实例 ${name}：用 --instance ${name} 启动就会用它`)
   }
-  log.info('登录方式沿用旧版的纯协议 · Linux，可以在 WebUI 的「NTQQ 协议」页更改')
-  log.info(`旧配置文件已改名为 *.bak：${[...sources].map(source => path.relative(DATA_DIR, source)).join('、')}`)
+  log.info('登录方式沿用旧版的纯协议 · Linux，可在 WebUI 的 NTQQ 协议页更改')
+  if (sources.size) log.info(`旧配置文件已改名为 *.bak：${[...sources].map(source => path.relative(DATA_DIR, source)).join('、')}`)
 }
 
 /**
@@ -275,6 +273,30 @@ export function migrateExtractedPlugins(log: MigrationLog) {
  * every start, before the migrations that look for the plugins by their new names; a directory both names have is
  * left for the user to merge.
  */
+/**
+ * The WebUI password used to be each instance's (data/instances/<name>/webui_token.txt) and is now
+ * data/webui_token.txt for all of them. Without that file, the first password found becomes it: the instance
+ * starting now, then default, then the others. Otherwise an upgrade would leave the WebUI without a password,
+ * for anyone who reaches it to set. The old files stay, unused.
+ */
+export function migrateWebuiToken(log: MigrationLog, first?: string) {
+  const target = configPaths.webuiToken()
+  if (existsSync(target)) return
+  const names = [...new Set([first, DEFAULT_INSTANCE, ...list(instancesDir())].filter((name): name is string => !!name))]
+  for (const name of names) {
+    const source = path.join(instancesDir(), name, 'webui_token.txt')
+    try {
+      if (!readFileSync(source, 'utf8').trim()) continue
+      mkdirSync(path.dirname(target), { recursive: true })
+      copyFileSync(source, target)
+      log.info(`WebUI 改为所有实例共用一个密码：沿用实例 ${name} 的密码，现在保存在 ${path.relative(DATA_DIR, target)}`)
+      return
+    } catch {
+      // Missing or unreadable: the next one
+    }
+  }
+}
+
 export function migrateRenamedPackages(log: MigrationLog) {
   const renamed = (name: unknown) => typeof name === 'string' && Object.hasOwn(RENAMED_PACKAGES, name) ? RENAMED_PACKAGES[name] : undefined
   const file = configPaths.plugins()
@@ -325,17 +347,18 @@ export function migrateRenamedPackages(log: MigrationLog) {
       log.info(`插件已改用 @luckylillia-dev 包名，设置随之迁移：${[...moved].join('、') || '信任与界面设置'}。旧包名的已装插件照常使用，在插件市场更新后换成新包`)
     }
   }
-  const root = configPaths.pluginData()
-  for (const [previous, current] of Object.entries(RENAMED_PACKAGES)) {
-    const from = path.join(root, previous.replace('/', '+'))
-    const to = path.join(root, current.replace('/', '+'))
-    if (!existsSync(from)) continue
-    if (existsSync(to)) {
-      log.warn(`插件 ${current} 的数据目录已存在，旧包名 ${previous} 的数据仍在 ${path.relative(DATA_DIR, from)}，需要的话请手动合并`)
-      continue
+  for (const root of [configPaths.pluginData(), configPaths.sharedPluginData()]) {
+    for (const [previous, current] of Object.entries(RENAMED_PACKAGES)) {
+      const from = path.join(root, previous.replace('/', '+'))
+      const to = path.join(root, current.replace('/', '+'))
+      if (!existsSync(from)) continue
+      if (existsSync(to)) {
+        log.warn(`插件 ${current} 的数据目录已存在，旧包名 ${previous} 的数据仍在 ${path.relative(DATA_DIR, from)}，需要的话请手动合并`)
+        continue
+      }
+      renameSync(from, to)
+      log.info(`插件数据已从 ${path.relative(DATA_DIR, from)} 移到 ${path.relative(DATA_DIR, to)}`)
     }
-    renameSync(from, to)
-    log.info(`插件数据已从 ${path.relative(DATA_DIR, from)} 移到 ${path.relative(DATA_DIR, to)}`)
   }
 }
 
@@ -436,7 +459,7 @@ function reportLeftovers(log: MigrationLog) {
   const leftovers = list(DATA_DIR)
     .filter(name => LEGACY_ACCOUNT_FILE.test(name))
     .map(name => path.join(DATA_DIR, name))
-  for (const file of [legacyPaths.email(), legacyPaths.webuiToken(), legacyPaths.configDir()]) {
+  for (const file of [legacyPaths.email(), legacyPaths.configDir()]) {
     if (existsSync(file)) leftovers.push(file)
   }
   for (const file of leftovers) {

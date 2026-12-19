@@ -3,12 +3,13 @@ import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { Context, Fiber, Service } from 'cordis'
-import TimerService from '@cordisjs/plugin-timer'
+import Timers from '@/universal/timer'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { WebSocket } from 'ws'
 import { Config as LLBotConfig } from '@/common/types'
 import { DATA_DIR } from '@/common/globalVars'
 import { defaultConfig } from '@/main/config/defaultConfig'
+import Log from '@/main/log'
 import { deepMerge } from '@/common/utils/misc'
 import { builtinPlugins } from '@/plugin/internal'
 import BotsService from '@/universal/bots'
@@ -77,18 +78,25 @@ describe('builtin plugins', () => {
     writeFileSync(file, JSON.stringify({ version: 1, entries: [{ id: 'a0000002', name: 'builtin:satori', config: satori }] }))
 
     const ctx = new Context()
-    for (const plugin of [TimerService, HttpService, MockConfig, BotsService]) mounted.push(await ctx.plugin(plugin))
-    mounted.push(await ctx.plugin(PluginService, { file, roots: [], resolver: false, builtins: builtinPlugins }))
+    // As main.ts mounts them; Log provides ctx.logs, which builtin:logs injects
+    for (const plugin of [Log, Timers, HttpService, MockConfig, BotsService]) {
+      const f = ctx.plugin(plugin)
+      mounted.push(f)
+      await f
+    }
+    const ps = ctx.plugin(PluginService, { file, roots: [], resolver: false, builtins: builtinPlugins })
+    mounted.push(ps)
+    await ps
 
     const id = (name: string) => ctx.plugins.list().find(status => status.name === name)!.id
     const states = () => Object.fromEntries(ctx.plugins.list().map(status => [status.name, status.state]))
     const shell = [
       'builtin:webui', 'builtin:dashboard', 'builtin:logs', 'builtin:satori', 'builtin:commands', 'builtin:database',
-      'builtin:market', 'builtin:proxy', 'builtin:message-order',
+      'builtin:market', 'builtin:proxy', 'builtin:message-order', 'builtin:qq-official',
     ]
     await vi.waitFor(() => expect(shell.map(name => states()[name])).toEqual(shell.map(() => 'active')))
-    const off = ['builtin:qq-official']
-    for (const name of off) expect(ctx.plugins.get(id(name))).toMatchObject({ state: 'disposed', disabled: true })
+    // On by default; without AppID and AppSecret it only waits
+    expect(ctx.plugins.get(id('builtin:qq-official'))).toMatchObject({ disabled: false, notice: '还没有填写 AppID 和 AppSecret' })
     // Features requiring an NT account can wait without preventing the host, database or Satori from running.
     for (const name of ['builtin:nt-protocol', 'builtin:ntqq-universal', 'builtin:onebot11', 'builtin:milky', 'builtin:email-notification', 'builtin:webqq']) {
       expect(states()).not.toHaveProperty(name)
@@ -135,7 +143,7 @@ describe('builtin plugins', () => {
     await vi.waitFor(async () => expect(await listening(satoriPort)).toBe(false))
   })
 
-  it('switches the official bot on before its credentials are in: it waits for them, saving checks them', async () => {
+  it('runs the official bot from the start without credentials: it waits for them, saving checks them', async () => {
     vi.stubGlobal('fetch', vi.fn(async (input: string) => {
       if (new URL(input).pathname === '/app/getAppAccessToken') {
         return new Response(JSON.stringify({ access_token: 'tok', expires_in: '7200' }), { status: 200 })
@@ -144,14 +152,15 @@ describe('builtin plugins', () => {
       return new Response('{}', { status: 503 })
     }))
     const ctx = new Context()
-    const timer = await ctx.plugin(TimerService)
-    const bots = await ctx.plugin(BotsService)
+    const timer = ctx.plugin(Timers)
+    await timer
+    const bots = ctx.plugin(BotsService)
     const builtins = builtinPlugins.filter(builtin => builtin.name === 'builtin:qq-official')
-    const service = await ctx.plugin(PluginService, { file: path.join(tmp, 'qq-official.json'), roots: [], resolver: false, builtins })
+    const service = ctx.plugin(PluginService, { file: path.join(tmp, 'qq-official.json'), roots: [], resolver: false, builtins })
+    await service
     try {
-      const [{ id }] = ctx.plugins.list()
-      expect(ctx.plugins.list()[0].notice).toBeUndefined()
-      const enabled = await ctx.plugins.enable(id)
+      const [enabled] = ctx.plugins.list()
+      const id = enabled.id
       expect(enabled).toMatchObject({ state: 'active', disabled: false, notice: '还没有填写 AppID 和 AppSecret' })
       expect(enabled.error).toBeUndefined()
       expect(ctx.bots.size).toBe(0)

@@ -2,33 +2,33 @@
 
 cd /app/llbot
 
-FILE="default_config.json"
-WEBUI_PORT="${WEBUI_PORT:-3080}"
-
-sed -i "/\"webui\": {/,/}/ {
-    s/\"port\":[[:space:]]*3080/\"port\": ${WEBUI_PORT}/g
-}" "$FILE"
-
-sed -i "/\"webui\": {/,/}/ {
-    s/\"host\":[[:space:]]*\"127.0.0.1\"/\"host\": \"\"/g
-}" "$FILE"
+# Unified gateway address: bind all interfaces in the container by default and honour WEBUI_PORT
+export LLBOT_WEBUI_HOST="${LLBOT_WEBUI_HOST-}"
+export LLBOT_WEBUI_PORT="${LLBOT_WEBUI_PORT:-${WEBUI_PORT:-3080}}"
 
 mkdir -p /app/llbot/data
 
-case "$PROTOCOL_MODE" in
-  ""|direct|nativeqq) ;;
-  *) echo "PROTOCOL_MODE=$PROTOCOL_MODE 不认识，只能是 direct 或 nativeqq" >&2; exit 1 ;;
-esac
-
-# NativeQQ: the official QQ installation and Bot share this container.
-if [ "$PROTOCOL_MODE" = "nativeqq" ]; then
-  exec node --enable-source-maps ./llbot.js --nativeqq --nativeqq-config="${NATIVEQQ_CONFIG:-/app/llbot/data/nativeqq_config.json}" "$@"
+# The NTQQ protocol plugin reads NTQQ_MODE, NTQQ_ACCOUNT and the rest (llbot.env in its package.json) once it is
+# installed. The variables the image had before are passed on as those.
+lower() { printf '%s' "$1" | tr 'A-Z' 'a-z'; }
+if [ -z "$NTQQ_MODE" ]; then
+  # The standard image has no QQ to bridge; PROTOCOL_MODE called the bridge nativeqq
+  case "$PROTOCOL_MODE" in
+    nativeqq) export NTQQ_MODE=native ;;
+    "") export NTQQ_MODE=direct ;;
+    *) export NTQQ_MODE="$PROTOCOL_MODE" ;;
+  esac
+fi
+if [ -z "$NTQQ_ACCOUNT" ] && [ -n "$AUTO_LOGIN_QQ" ]; then export NTQQ_ACCOUNT="$AUTO_LOGIN_QQ"; fi
+if [ -z "$NTQQ_PROTOCOL" ] && [ -n "$PROTOCOL" ]; then export NTQQ_PROTOCOL="$(lower "$PROTOCOL")"; fi
+if [ -z "$NTQQ_SIGN_CDN" ] && [ -n "$CDN" ]; then
+  if [ "$(lower "$CDN")" = china ]; then export NTQQ_SIGN_CDN=china; else export NTQQ_SIGN_CDN=cf; fi
+fi
+# The account in a NativeQQ configuration file the install script wrote, when no variable gives one
+nativeqq_config="${NATIVEQQ_CONFIG:-/app/llbot/data/nativeqq_config.json}"
+if [ -z "$NTQQ_ACCOUNT" ] && [ -f "$nativeqq_config" ]; then
+  uin=$(sed -n 's/.*"quick_login_qq" *: *"\{0,1\}\([1-9][0-9]*\).*/\1/p' "$nativeqq_config")
+  if [ -n "$uin" ]; then export NTQQ_ACCOUNT="$uin"; fi
 fi
 
-# 纯协议 (PROTOCOL_MODE 为空或 direct): --direct 锁定登录方式, 标准镜像里没有 QQ, 不能切到桥接
-# 指定 AUTO_LOGIN_QQ 重启后自动免扫码快速登录。
-# 不设 AUTO_LOGIN_QQ 则起在 WebUI 登录页, 由用户从快速登录列表点选账号 (或扫码)
-if [ -n "$AUTO_LOGIN_QQ" ]; then
-  exec node --enable-source-maps ./llbot.js --direct -q "$AUTO_LOGIN_QQ" "$@"
-fi
-exec node --enable-source-maps ./llbot.js --direct "$@"
+exec node --enable-source-maps ./llbot.js "$@"

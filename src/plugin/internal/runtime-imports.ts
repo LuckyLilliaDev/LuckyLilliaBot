@@ -12,7 +12,7 @@ import * as m9 from "../../common/utils/port"
 import * as m10 from "../../main/config/index"
 import * as m11 from "../../main/config/legacyConfig"
 import * as m12 from "../../main/config/validate"
-import * as m13 from "../../main/log"
+import * as m13 from "../../main/manager/protocol"
 import * as m14 from "../host/index"
 import * as m15 from "../host/manifest"
 import * as m16 from "../host/renamed"
@@ -37,7 +37,7 @@ registerBuiltinRuntime({
   "main/config/index.ts": m10,
   "main/config/legacyConfig.ts": m11,
   "main/config/validate.ts": m12,
-  "main/log.ts": m13,
+  "main/manager/protocol.ts": m13,
   "plugin/host/index.ts": m14,
   "plugin/host/manifest.ts": m15,
   "plugin/host/renamed.ts": m16,

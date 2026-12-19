@@ -49,7 +49,7 @@ const CapabilitiesDialog: React.FC<CapabilitiesDialogProps> = ({ onClose, onAckn
   return createPortal(
     <>
       <div
-        className="fixed inset-0 scrim flex items-center justify-center p-4"
+        className="fixed inset-0 scrim flex items-center justify-center p-3 sm:p-4"
         style={{ zIndex: 9000 }}
         onClick={onClose}
       >
@@ -65,7 +65,7 @@ const CapabilitiesDialog: React.FC<CapabilitiesDialogProps> = ({ onClose, onAckn
               <Bot size={22} className="text-white" />
             </div>
             <div className="flex-1 min-w-0">
-              <h3 className="text-lg font-semibold text-theme">QQ 官方机器人能力说明</h3>
+              <h3 className="text-base sm:text-lg font-semibold text-theme">QQ 官方机器人能力说明</h3>
               <p className="text-xs text-theme-hint mt-0.5">使用 QQ 开放平台官方机器人前建议了解以下规则与群内设置</p>
             </div>
             <button
@@ -73,7 +73,7 @@ const CapabilitiesDialog: React.FC<CapabilitiesDialogProps> = ({ onClose, onAckn
               title="关闭"
               aria-label="关闭"
               onClick={onClose}
-              className="p-2 -m-2 text-theme-hint hover:text-theme transition-colors"
+              className="p-2 -m-2 shrink-0 text-theme-hint hover:text-theme transition-colors"
             >
               <X size={22} />
             </button>
@@ -96,7 +96,7 @@ const CapabilitiesDialog: React.FC<CapabilitiesDialogProps> = ({ onClose, onAckn
                 接收全量消息（免 @ 触发）
               </h4>
               <p>
-                默认只接收 <strong className="font-semibold text-theme">@机器人</strong> 的消息；如果希望机器人无需 @ 也能收到群聊消息，需要在群内将「机器人可获取的群聊消息范围」设置为<strong className="font-semibold text-theme">获取群内全部消息</strong>。
+                默认只接收 <strong className="font-semibold text-theme">@机器人</strong> 的消息；如果希望机器人无需 @ 也能收到群聊消息，需要在群内将<strong className="font-semibold text-theme">机器人可获取的群聊消息范围</strong>设置为<strong className="font-semibold text-theme">获取群内全部消息</strong>。
                 注意：<strong className="font-semibold text-theme">免 @ 获取全量消息只能由群主设置</strong>。
               </p>
             </section>
@@ -145,7 +145,7 @@ const CapabilitiesDialog: React.FC<CapabilitiesDialogProps> = ({ onClose, onAckn
           </div>
 
           <div className="flex shrink-0 justify-end px-4 py-3 sm:px-6 sm:py-4 hairline-t">
-            <button type="button" onClick={onAcknowledge ?? onClose} className="btn-primary text-sm">我知道了</button>
+            <button type="button" onClick={onAcknowledge ?? onClose} className="btn-primary text-sm whitespace-nowrap shrink-0">我知道了</button>
           </div>
         </div>
       </div>

@@ -36,15 +36,19 @@ export class PluginDataDirs {
   private entries = new WeakMap<Fiber, string>()
   private storages = new WeakMap<Fiber, PluginStorage>()
 
-  constructor(readonly root: string) {}
+  constructor(readonly root: string, readonly hostRoot?: string) {}
 
   sharedDir(name: string): string {
     return path.join(this.root, dataKey(name), 'shared')
   }
 
+  hostDir(name: string): string {
+    return path.join(this.hostRoot ?? this.root, dataKey(name))
+  }
+
   /**
-   * The entry's `ctx.baseUrl`: ecosystem plugins such as @cordisjs/plugin-database-sqlite resolve relative
-   * paths with `new URL(path, ctx.baseUrl)`. The trailing separator matters, or the last segment is dropped.
+   * The entry's `ctx.baseUrl`, for a plugin that resolves relative paths with `new URL(path, ctx.baseUrl)`.
+   * The trailing separator matters, or the last segment is dropped.
    * Undefined for a name no directory can be derived from, so that does not stop the entry from mounting.
    */
   baseUrl(name: string): string | undefined {
@@ -82,6 +86,8 @@ export class PluginDataDirs {
     let dir: string
     if (scope === 'global') {
       dir = this.sharedDir(name)
+    } else if (scope === 'host') {
+      dir = this.hostDir(name)
     } else if (scope === 'bot') {
       const sid = typeof bot === 'string' ? bot : (bot as { sid?: unknown } | undefined)?.sid
       if (typeof sid !== 'string') throw new TypeError(`ctx.storage.dir('bot', bot): expected a bot or its sid`)
@@ -99,7 +105,7 @@ export class PluginDataDirs {
         }
       }
     } else {
-      throw new TypeError(`ctx.storage.dir(): unknown scope ${JSON.stringify(scope)}, expected 'global' or 'bot'`)
+      throw new TypeError(`ctx.storage.dir(): unknown scope ${JSON.stringify(scope)}, expected 'global', 'host' or 'bot'`)
     }
     await mkdir(dir, { recursive: true })
     return dir

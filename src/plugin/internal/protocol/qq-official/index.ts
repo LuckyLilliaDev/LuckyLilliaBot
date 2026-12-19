@@ -18,7 +18,7 @@ export { QQOfficialBot } from './bot'
 
 export const name = 'qq-official'
 // Needs no QQ login: it runs alongside the scanned account, or without one
-export const inject = ['bots', 'timer']
+export const inject = ['bots', 'std:timer']
 
 /**
  * One QQ open platform bot per AppID, across groups, C2C and guilds.
@@ -74,7 +74,7 @@ export async function apply(ctx: Context, config: QQOfficialConfig) {
     }
     // The button stays in a loading state until acknowledged
     if (type === 'INTERACTION_CREATE' && payload.d?.id && !config.manualAcknowledge) {
-      bot.internal.acknowledgeInteraction(payload.d.id, { code: 0 })
+      bot.internal.group.acknowledgeInteraction(payload.d.id, { code: 0 })
         .catch((e: Error) => logger.warn('回应按钮交互失败: %s', e.message))
     }
     let event: SatoriEvent | undefined

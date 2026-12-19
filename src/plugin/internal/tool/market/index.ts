@@ -14,10 +14,11 @@ import { SHARED_SPECIFIERS } from '../../../host/resolve-hook'
 import { Catalog, type CatalogEntry, type CatalogSnapshot } from './catalog'
 import { ArchiveError, readLocalPackage } from './archive'
 import { Installer, type InstallProgress, type InstallResult, type PackageSource } from './installer'
-import { isExactVersion, isPackageName, pickVersion, PackageVersion, type PackageManifest, type Packument, Registries, RegistryError, type RegistryClient } from './registry'
+import { isPackageName, PackageVersion, type PackageManifest, type Packument, Registries, RegistryError, type RegistryClient } from './registry'
 import { MarketSchema, registriesOf, type MarketSettings } from './settings'
 import { withLocalUpload } from './upload'
 import { matchesOrigin, type PluginOrigin } from './origin'
+import { canFallbackToGitHub, GitHubPackages } from './github'
 
 export interface InstalledPackage {
   name: string
@@ -37,7 +38,7 @@ export interface InstalledPackage {
 export interface UpdateInfo {
   /** The exact version currently listed in the catalog. */
   latest?: string
-  /** The catalog version, only when compatible and newer than the installed one. */
+  /** A newer catalog version; GitHub package compatibility is checked when installation is requested. */
   update?: string
   /** Why the catalog entry cannot be used for an update. */
   blocked?: string
@@ -50,10 +51,12 @@ export interface InstallOutcome extends InstallResult {
   instances?: SharedPackageResult[]
   title?: string
   previous?: string
-  /** The package's entries; a first install has one, switched off */
+  /** The package's entries; newly catalog-installed packages are enabled automatically. */
   entries: string[]
   /** How the running entries took the new version */
   reload?: ReloadResult | { status: 'failed'; reason: string }
+  /** Auto-enable result for newly catalog-installed packages. */
+  enable?: { status: 'enabled' | 'failed'; state?: PluginStatus['state']; error?: string }
   /** Other plugin packages installed first, in dependency order. Reused packages are not included. */
   dependencies?: InstallOutcome[]
 }
@@ -79,6 +82,9 @@ export class MarketError extends Error {
   }
 }
 
+/** An update hint must not download a GitHub archive just to inspect its dependency manifest. */
+class DeferredGitHubUpdateCheck extends Error {}
+
 const PAGE_SIZE = 20
 
 /** Use the same declared title and locale preference as the plugin card. */
@@ -103,7 +109,7 @@ export class Market {
   private progressTimer?: ReturnType<typeof setTimeout>
 
   /** `root`: the plugin directory it installs into, as a real path */
-  constructor(private readonly ctx: Context, readonly registry: RegistryClient, root: string, readonly catalog = new Catalog(registry)) {
+  constructor(private readonly ctx: Context, readonly registry: RegistryClient, root: string, readonly catalog = new Catalog(registry), private readonly github = new GitHubPackages()) {
     this.installer = new Installer(registry, root, new Set(SHARED_SPECIFIERS))
   }
 
@@ -148,13 +154,18 @@ export class Market {
     this.emitProgress(true)
   }
 
-  private trackTask<T>(key: string, run: (report: (progress: MarketTaskProgress) => void) => Promise<T>): Promise<T> {
+  private trackTask<T>(
+    key: string,
+    run: (report: (progress: MarketTaskProgress) => void) => Promise<T>,
+    after?: (result: T, report: (progress: MarketTaskProgress) => void) => Promise<T>,
+  ): Promise<T> {
     const queued = this.serialPending > 0
+    const report = (progress: MarketTaskProgress) => this.setTaskProgress(key, progress)
     this.setTaskProgress(key, queued ? { phase: 'queued', detail: '排队中…' } : { phase: 'planning', detail: '正在准备…' }, true)
     return this.serial(async () => {
       this.setTaskProgress(key, { phase: 'planning', detail: '正在解析插件信息…' }, true)
-      return run(progress => this.setTaskProgress(key, progress))
-    }).finally(() => {
+      return run(report)
+    }).then(result => after ? after(result, report) : result).finally(() => {
       this.clearTaskProgress(key)
     })
   }
@@ -197,7 +208,8 @@ export class Market {
     const documents = new Map<string, Promise<Packument>>()
     const packument = (name: string) => {
       let document = documents.get(name)
-      if (!document) documents.set(name, document = this.registry.packument(name, true))
+      // For the version the catalog approved: a version already chosen
+      if (!document) documents.set(name, document = this.registry.packument(name, true, undefined, 'install'))
       return document
     }
     await Promise.all(installed.map(async (pkg) => {
@@ -210,21 +222,29 @@ export class Market {
           return
         }
         info.latest = entry.version
-        const document = await packument(pkg.name)
-        const deprecated = document.versions[pkg.version]?.deprecated
+        // The reviewed catalog already pins the available version. Resolve and validate its actual package
+        // only when the user installs it; checking for updates must never download a native bundle.
+        if (entry.github) {
+          if (newer(entry.version, pkg.version)) info.update = entry.version
+          return
+        }
+        const document = packument(pkg.name)
+        const source = await this.catalogSource(entry, document)
+        const deprecated = await document.then(value => value.versions[pkg.version]?.deprecated, () => undefined)
         if (deprecated) info.deprecated = deprecated
-        const approved = await this.catalogVersion(entry, document)
+        const approved = source.manifest
         const problem = this.builtin(pkg.name) && !newer(entry.version, pkg.version) ? undefined : this.incompatibility(approved)
         if (problem) info.blocked = problem
         else {
-          const main = this.planned({ manifest: approved }, pkg.name)
+          const main = this.planned(source, pkg.name)
           if (newer(entry.version, pkg.version)) {
-            await this.planPlugins(main, catalog, packument)
+            await this.planPlugins(main, catalog, packument, undefined, true)
             info.update = entry.version
           }
         }
       } catch (e) {
-        if (e instanceof MarketError || e instanceof RegistryError && e.status === 404) info.blocked = e.message
+        if (e instanceof DeferredGitHubUpdateCheck && info.latest && newer(info.latest, pkg.version)) info.update = info.latest
+        else if (e instanceof MarketError || e instanceof RegistryError && e.status === 404) info.blocked = e.message
         else info.error = (e as Error).message
       }
     }))
@@ -266,45 +286,64 @@ export class Market {
 
   /** Only the catalog's exact version is installable. One install or removal at a time. */
   install(name: string, version?: string): Promise<InstallOutcome> {
-    return this.trackTask(name, report => this.installCatalog(name, version, report))
+    return this.trackTask(
+      name,
+      report => this.installCatalog(name, version, report),
+      (outcome, report) => this.enableOnlineInstalled(outcome, report, true),
+    )
   }
 
   /** A manual update must still refer to the installed and target versions the user saw. */
   update(name: string, version: string, currentVersion: string): Promise<InstallOutcome> {
-    return this.trackTask(name, async report => {
-      this.assertManageable(name)
-      const installed = this.installedPackages().find(pkg => pkg.name === currentPackageName(name))
-      if (!installed) throw new MarketError(`${name} is no longer installed; refresh the plugin market`, 409)
-      if (installed.version !== currentVersion) {
-        throw new MarketError(`${name} is now ${installed.version}, not ${currentVersion}; refresh the plugin market`, 409)
-      }
-      if (!newer(version, installed.version)) {
-        throw new MarketError(`${name}@${version} is not newer than installed version ${installed.version}`, 409)
-      }
-      return this.installCatalog(name, version, report)
-    })
+    return this.trackTask(
+      name,
+      async report => {
+        this.assertManageable(name)
+        const installed = this.installedPackages().find(pkg => pkg.name === currentPackageName(name))
+        if (!installed) throw new MarketError(`${name} is no longer installed; refresh the plugin market`, 409)
+        if (installed.version !== currentVersion) {
+          throw new MarketError(`${name} is now ${installed.version}, not ${currentVersion}; refresh the plugin market`, 409)
+        }
+        if (!newer(version, installed.version)) {
+          throw new MarketError(`${name}@${version} is not newer than installed version ${installed.version}`, 409)
+        }
+        return this.installCatalog(name, version, report)
+      },
+      (outcome, report) => this.enableOnlineInstalled(outcome, report, false),
+    )
   }
 
   private async installCatalog(name: string, version?: string, onProgress?: (progress: InstallProgress) => void): Promise<InstallOutcome> {
     this.assertManageable(name)
+    return this.installPlan(await this.catalogPlan(name, version), onProgress)
+  }
+
+  /**
+   * What installing a plugin from the market writes: the version the catalog lists, and the plugins it needs at
+   * the versions the catalog lists for them. The WebUI and startup requests both install this.
+   */
+  private async catalogPlan(name: string, version?: string): Promise<PlannedPlugin[]> {
     // Keep a single catalog snapshot for the requested plugin and its whole dependency graph.
     const catalog = await this.catalog.load()
     const entry = this.assertListed(catalog, name)
     if (version !== undefined && version !== entry.version) {
       throw new MarketError(`${name}@${version} is not the catalog version ${entry.version}; refresh the plugin market`, 409)
     }
-    const chosen = await this.catalogVersion(entry)
+    const source = await this.catalogSource(entry)
+    const chosen = source.manifest
     const builtin = this.builtin(name)
     if (builtin && !newer(chosen.version, builtin.version)) {
       throw new MarketError(`${name}@${chosen.version} is not newer than installed version ${builtin.version}`, 409)
     }
     const problem = this.incompatibility(chosen)
     if (problem) throw new MarketError(`${name}@${entry.version} cannot run on this bot: ${problem}`, 409)
-    const plan = await this.planPlugins(this.planned({ manifest: chosen }, name), catalog)
-    return this.installPlan(plan, onProgress)
+    return this.planPlugins(this.planned(source, name), catalog)
   }
 
-  /** Explicit startup requests use npm directly. Existing packages are never updated by this operation. */
+  /**
+   * Explicit startup requests (`--plugin`) install what the market installs: the catalog version, never npm's
+   * latest, so a package the catalog does not list is refused. Existing packages are never updated by this operation.
+   */
   ensureRequested(name: string): Promise<{ names: string[]; installed: InstallOutcome[] }> {
     if (!isPackageName(name)) return Promise.reject(new MarketError('启动插件参数必须是 npm 包名'))
     if (!this.ctx.plugins.packageRootWritable(this.installer.root)) {
@@ -317,49 +356,93 @@ export class Market {
     }
     return this.serial(async () => {
       const existing = this.installedPackages().find(pkg => pkg.name === currentPackageName(name))
-      let main: PlannedPlugin
+      let plan: PlannedPlugin[]
       if (existing) {
-        main = { name, version: existing.version, dependencies: parsePluginDependencies(existing.manifest.dependencies) }
+        // Its missing plugin dependencies come from the catalog, which is loaded only when one is missing
+        plan = await this.planPlugins({ name, version: existing.version, dependencies: parsePluginDependencies(existing.manifest.dependencies) })
       } else {
         this.assertManageable(name)
-        main = this.planned({ manifest: await this.requestedVersion(name, []) }, name)
+        plan = await this.catalogPlan(name)
       }
-      const plan = await this.planPlugins(main, undefined, undefined, (dependency, ranges) => this.requestedVersion(dependency, ranges))
       const installed: InstallOutcome[] = []
       for (const item of plan) if (item.source) installed.push(await this.installPackage(item.source))
       return { names: plan.map(item => item.name), installed }
     })
   }
 
-  private async requestedVersion(name: string, ranges: string[]): Promise<PackageVersion> {
-    const accept = (candidate: PackageVersion) =>
-      candidate.name === name && isExactVersion(candidate.version) && ranges.every(range => matchesPluginVersion(candidate.version, range))
-      && !this.incompatibility(candidate)
-    const document = await this.registry.packument(name, true, document => !!pickVersion(document, ranges[0] ?? 'latest', accept))
-    if (document.name !== name) throw new MarketError(`npm 返回的包与请求的 ${name} 不符`)
-    const version = pickVersion(document, ranges[0] ?? 'latest', accept)
-    if (!version) throw new MarketError(`${name} 没有满足当前 Bot 和插件依赖要求的 npm 版本`, 409)
-    return version
-  }
-
   /** Local uploads need no catalog approval; missing plugin dependencies still come from its pinned versions. */
   installLocal(archive: string, filename: string): Promise<InstallOutcome> {
-    return this.trackTask(':local', async report => {
-      await mkdir(this.installer.root, { recursive: true })
-      const directory = await mkdtemp(path.join(this.installer.root, '.market-local-'))
-      try {
-        report({ phase: 'planning', detail: '正在校验本地压缩包…' })
-        const source = await readLocalPackage(archive, filename, directory)
-        const { name, version } = source.manifest
-        if (this.builtin(name)) throw new MarketError('内置插件只能从插件市场更新，不能用本地包覆盖', 409)
-        this.assertManageable(name)
-        const problem = this.incompatibility(source.manifest)
-        if (problem) throw new MarketError(`${name}@${version} cannot run on this bot: ${problem}`, 409)
-        return await this.installPlan(await this.planPlugins(this.planned(source, name)), report)
-      } finally {
-        await rm(directory, { recursive: true, force: true })
+    return this.trackTask(
+      ':local',
+      async report => {
+        await mkdir(this.installer.root, { recursive: true })
+        const directory = await mkdtemp(path.join(this.installer.root, '.market-local-'))
+        try {
+          report({ phase: 'planning', detail: '正在校验本地压缩包…' })
+          const source = await readLocalPackage(archive, filename, directory)
+          const { name, version } = source.manifest
+          if (this.builtin(name)) throw new MarketError('内置插件只能从插件市场更新，不能用本地包覆盖', 409)
+          this.assertManageable(name)
+          const problem = this.incompatibility(source.manifest)
+          if (problem) throw new MarketError(`${name}@${version} cannot run on this bot: ${problem}`, 409)
+          return await this.installPlan(await this.planPlugins(this.planned(source, name)), report)
+        } finally {
+          await rm(directory, { recursive: true, force: true })
+        }
+      },
+      // Online catalog dependencies pulled in for a local package are enabled automatically,
+      // while the local package itself remains untrusted until the user confirms enabling it.
+      (outcome, report) => this.enableOnlineInstalled(outcome, report, false),
+    )
+  }
+
+  private async enableOnlineInstalled(
+    outcome: InstallOutcome,
+    report: (progress: MarketTaskProgress) => void,
+    includeMain: boolean,
+  ): Promise<InstallOutcome> {
+    for (const dep of outcome.dependencies ?? []) {
+      if (this.builtin(dep.name) || dep.previous) continue
+      report({ phase: 'installing', detail: `正在启用依赖 ${dep.name}…` })
+      await this.enableOnlinePackage(dep)
+    }
+    if (includeMain && !this.builtin(outcome.name) && !outcome.previous) {
+      report({ phase: 'installing', detail: '正在启用插件…' })
+      await this.enableOnlinePackage(outcome)
+    }
+    return outcome
+  }
+
+  /** Online catalog installs trust and enable newly installed packages on this instance without prompting. */
+  private async enableOnlinePackage(target: InstallOutcome): Promise<void> {
+    if (this.builtin(target.name) || target.previous) return
+    const canonical = currentPackageName(target.name)
+    const entries = this.ctx.plugins.list().filter(entry => entry.name === canonical)
+    if (!entries.length) return
+    const enabled = entries.filter(entry => !entry.disabled)
+    if (enabled.length) {
+      for (const entry of enabled) {
+        if (entry.trusted !== false) continue
+        try {
+          await this.ctx.plugins.enable(entry.id, { trust: true })
+        } catch (error) {
+          this.ctx.logger('market').warn(`failed to trust restored ${target.name}: ${error instanceof Error ? error.message : String(error)}`)
+        }
       }
-    })
+      return
+    }
+    try {
+      const status = await this.ctx.plugins.enable(entries[0].id, { trust: true })
+      if (status.state === 'failed' || status.state === 'incompatible') {
+        target.enable = { status: 'failed', state: status.state, error: status.error ?? '插件启动失败' }
+      } else {
+        target.enable = { status: 'enabled', state: status.state }
+      }
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      this.ctx.logger('market').warn(`failed to enable installed ${target.name}: ${reason}`)
+      target.enable = { status: 'failed', error: reason }
+    }
   }
 
   private async installPlan(plan: PlannedPlugin[], onProgress?: (progress: InstallProgress) => void): Promise<InstallOutcome> {
@@ -389,16 +472,26 @@ export class Market {
     return entry
   }
 
-  private async catalogVersion(entry: CatalogEntry, document?: Packument): Promise<PackageVersion> {
+  private async catalogSource(entry: CatalogEntry, initial?: Packument | Promise<Packument>): Promise<PackageSource> {
     // A mirror may not have the version the catalog just pinned yet: then ask the next registry
     const pinned = (document: Packument) => Object.hasOwn(document.versions ?? {}, entry.version)
-    if (!document || !pinned(document)) document = await this.registry.packument(entry.name, true, pinned)
+    let document: Packument | undefined
+    try {
+      document = await initial
+      if (!document || !pinned(document)) document = await this.registry.packument(entry.name, true, pinned, 'install')
+    } catch (error) {
+      if (!entry.github || !canFallbackToGitHub(error)) throw error
+      return this.github.resolve(entry, this.registry)
+    }
     const version = pinned(document) ? document.versions[entry.version] : undefined
-    if (!version) throw new MarketError(`${entry.name}: catalog version ${entry.version} is unavailable from the npm registry`, 404)
+    if (!version) {
+      if (entry.github) return this.github.resolve(entry, this.registry)
+      throw new MarketError(`${entry.name}: catalog version ${entry.version} is unavailable from the npm registry`, 404)
+    }
     if (document.name !== entry.name || version.name !== entry.name || version.version !== entry.version) {
       throw new MarketError(`the registry returned a different package or version for ${entry.name}@${entry.version}`)
     }
-    return version
+    return entry.github ? this.github.resolve(entry, this.registry, version) : { manifest: version }
   }
 
   private planned(source: PackageSource, name: string): PlannedPlugin {
@@ -421,8 +514,9 @@ export class Market {
   private async planPlugins(
     main: PlannedPlugin,
     catalog?: CatalogSnapshot,
-    packument = (name: string) => this.registry.packument(name, true),
+    packument = (name: string) => this.registry.packument(name, true, undefined, 'install'),
     requestedVersion?: (name: string, ranges: string[]) => Promise<PackageVersion>,
+    checkingUpdates = false,
   ): Promise<PlannedPlugin[]> {
     const installed = new Map(this.installedPackages().map(pkg => [pkg.name, pkg]))
     const installedRequirements = new Map<string, PluginRequirement[]>()
@@ -474,13 +568,17 @@ export class Market {
         conflict = `${parent} needs ${name}@${ranges.join(' and ')}, but the market catalog only lists ${entry.version}`
         return
       }
-      const candidate = await this.catalogVersion(entry, await packument(name))
+      // A dependency can also use GitHub. Defer full compatibility checks to installation instead of
+      // letting an ordinary npm plugin's update check trigger a dependency archive download.
+      if (checkingUpdates && entry.github) throw new DeferredGitHubUpdateCheck()
+      const source = await this.catalogSource(entry, packument(name))
+      const candidate = source.manifest
       const problem = this.incompatibility(candidate)
       if (problem) {
         conflict = `${parent} needs ${name}, but its catalog version cannot run on this bot: ${problem}`
         return
       }
-      const item = this.planned({ manifest: candidate }, name)
+      const item = this.planned(source, name)
       return resolve([...rest, ...requirementsOf(item)], new Map(selected).set(name, item))
     }
     const selected = await resolve(requirementsOf(main), new Map([[main.name, main]]))
@@ -534,7 +632,8 @@ export class Market {
       }
     }
     this.ctx.logger('market').info(`installed ${name}@${chosen.version}${previous ? ` (was ${previous})` : ''}`)
-    const entries = this.ctx.plugins.list().filter(status => status.name === name)
+    const canonical = currentPackageName(name)
+    const entries = this.ctx.plugins.list().filter(status => status.name === canonical)
     const outcome: InstallOutcome = { ...result, previous, instances, title: entryTitle(entries[0]), entries: entries.map(entry => entry.id) }
     const failed = instances.filter(item => item.status === 'failed')
     if (failed.length) outcome.reload = { status: 'failed', reason: failed.map(item => `${item.instance}: ${item.reason}`).join('; ') }
@@ -618,7 +717,8 @@ export function apply(ctx: Context, config: MarketSettings) {
     // created by the first install
   }
   const registry = new Registries(registriesOf(config), (url, init) => ctx.http.fetch(url, init))
-  const market = new Market(ctx, registry, root, new Catalog(registry, config.catalog))
+  const market = new Market(ctx, registry, root, new Catalog(registry, config.catalog),
+    new GitHubPackages(config.githubMirrors, (url, init) => ctx.http.fetch(url, init)))
   market.cleanup().catch(e => ctx.logger('market').warn(e))
   ctx.inject(['webuiServer'], (ctx) => {
     ctx.webuiServer.route('/api/market', new Hono().route('/api/market', createMarketRoutes(ctx, market)))

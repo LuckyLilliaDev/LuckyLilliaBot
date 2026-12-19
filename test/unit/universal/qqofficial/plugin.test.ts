@@ -1,11 +1,13 @@
 import { Status } from '@satorijs/protocol'
 import { Context, Logger, Service } from 'cordis'
+import type { Message } from 'cordis'
 import type { Hono } from 'hono'
-import TimerService from '@cordisjs/plugin-timer'
+import TimerService from '@cordisjs/timer'
 import { WebSocket, WebSocketServer } from 'ws'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Session } from '@luckylillia-dev/plugin-sdk'
 import BotsService from '@/universal/bots'
+import { unload } from '@/universal/cordis'
 import * as QQOfficial from '@/plugin/internal/protocol/qq-official'
 import type { QQOfficialStats } from '@/plugin/internal/protocol/qq-official/stats'
 import * as Echo from '../../../fixtures/plugins/echo/src/index'
@@ -17,6 +19,8 @@ interface Call {
 }
 
 let ctx: Context
+/** What the plugins log; cordis no longer exposes the buffer of its own */
+let logged: Message[]
 let wss: WebSocketServer
 let gatewaySocket: WebSocket | undefined
 let calls: Call[]
@@ -87,6 +91,8 @@ beforeEach(async () => {
   }))
 
   ctx = new Context()
+  logged = []
+  ctx.logger.exporter({ export: message => logged.push(message) })
   await ctx.plugin(TimerService)
   await ctx.plugin(BotsService)
   await ctx.plugin(QQOfficial, { appId: 'APPID', secret: 's', sandbox: false, intents: ['GROUP_AND_C2C_EVENT', 'INTERACTION'] })
@@ -94,8 +100,8 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
-  await ctx.registry.delete(QQOfficial)
-  await ctx.registry.delete(TestWebui)
+  await unload(ctx, QQOfficial)
+  await unload(ctx, TestWebui)
   await new Promise(resolve => wss.close(resolve))
   vi.unstubAllGlobals()
 })
@@ -116,7 +122,7 @@ function groupAt(id: string, content: string) {
 }
 
 const messages = () => calls.filter(call => call.method === 'POST' && call.path.endsWith('/messages'))
-const messageLogs = () => ctx.logger.buffer
+const messageLogs = () => logged
   .filter(record => record.name === 'qq-official' && record.type === 'info')
   .map(record => Logger.format({}, record)).filter(line => /^\[(收|发)-/.test(line))
 
@@ -166,7 +172,7 @@ describe('QQOfficial', () => {
     await vi.waitFor(() => expect(bot.status).toBe(Status.ONLINE), { timeout: 3000 })
     expect(ctx.bots.get('qq:APPID')).toBe(bot)
     expect(await dashboard()).toMatchObject({ messageSent: 1, startedAt: initial.startedAt })
-    await ctx.registry.delete(QQOfficial)
+    await unload(ctx, QQOfficial)
     await vi.waitFor(() => expect((ctx.webuiServer as unknown as TestWebui).routes.size).toBe(0))
     await ctx.plugin(QQOfficial, { appId: 'APPID', secret: 's' })
     await vi.waitFor(() => expect(ctx.bots.get('qq:APPID')?.status).toBe(Status.ONLINE))
@@ -188,7 +194,7 @@ describe('QQOfficial', () => {
       expect(stats).toMatchObject({ appId: '', status: Status.OFFLINE, configured: false, sandbox: true, messageReceived: 0, messageSent: 0 })
       expect([...other.bots]).toEqual([])
       expect(stats.lastMessageAt).toBeUndefined()
-      await other.registry.delete(QQOfficial)
+      await unload(other, QQOfficial)
       await vi.waitFor(() => expect((other.webuiServer as unknown as TestWebui).routes.size).toBe(0))
     } finally {
       await other.fiber.dispose()
@@ -227,6 +233,45 @@ describe('QQOfficial', () => {
       '[发-群] G1：pong',
       '[发-群] G1：again',
     ])
+  })
+
+  it('knows its own message when someone quotes it', async () => {
+    const sessions: Session[] = []
+    ctx.on('bot/message', async (session) => {
+      sessions.push(session)
+      if (sessions.length === 1) await session.reply('pong')
+    })
+    groupAt('M1', ' ping')
+    await vi.waitFor(() => expect(messages()).toHaveLength(1))
+    push('GROUP_AT_MESSAGE_CREATE', {
+      id: 'M2',
+      author: { id: 'U1', member_openid: 'U1', username: 'Alice' },
+      content: ' 你说的不对',
+      timestamp: sentAt(),
+      group_openid: 'G1',
+      message_type: 103,
+      message_scene: { ext: ['msg_idx=REFIDX_M2', 'ref_msg_idx=REFIDX_sent1'] },
+      msg_elements: [{ content: 'pong', message_type: 103, msg_idx: 'REFIDX_sent1' }],
+    })
+    await vi.waitFor(() => expect(sessions).toHaveLength(2))
+    const quote = sessions[1].elements.find(element => element.type === 'quote')!
+    expect(quote.attrs.id).toBe('sent-1')
+    expect(quote.children[0]).toMatchObject({ type: 'author', attrs: { id: 'APPID', name: 'TestBot', self: true } })
+
+    // a quote of a quote names its message by a TMP_ index: its words tell it was the bot's
+    push('GROUP_AT_MESSAGE_CREATE', {
+      id: 'M3',
+      author: { id: 'U1', member_openid: 'U1', username: 'Alice' },
+      content: ' 这次呢',
+      timestamp: sentAt(),
+      group_openid: 'G1',
+      message_type: 103,
+      message_scene: { ext: ['msg_idx=REFIDX_M3', 'ref_msg_idx=TMP_0f8e-uuid'] },
+      msg_elements: [{ content: '=== 消息 1 ===\n[消息内容] pong\n[消息类型] 引用消息\n[关联消息]\n--- 第1条 ---\n    [消息内容] ping\n' }],
+    })
+    await vi.waitFor(() => expect(sessions).toHaveLength(3))
+    const nested = sessions[2].elements.find(element => element.type === 'quote')!
+    expect(nested.children[0]).toMatchObject({ type: 'author', attrs: { id: 'APPID', self: true } })
   })
 
   it('runs the echo fixture plugin on a group @ message', async () => {
@@ -364,7 +409,7 @@ describe('QQOfficial', () => {
   it('goes offline and unregisters when disposed', async () => {
     const bot = ctx.bots.get('qq:APPID')!
     const closed = new Promise(resolve => gatewaySocket!.once('close', resolve))
-    await ctx.registry.delete(QQOfficial)
+    await unload(ctx, QQOfficial)
     await closed
     expect(bot.status).toBe(Status.OFFLINE)
     expect(ctx.bots.get('qq:APPID')).toBeUndefined()

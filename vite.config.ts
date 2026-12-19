@@ -72,8 +72,9 @@ export default defineConfig({
     rolldownOptions: {
       platform: 'node',
       external: [...external, '@luckylillia-dev/plugin-sdk', ...builtinModules, /^node:/],
-      // llbot.js is the small supervisor every launcher runs; it runs the bot, llbot-core.js, as a child
-      input: { llbot: 'src/main/llbot.ts', 'llbot-core': 'src/main/main.ts' },
+      // llbot.js is the small supervisor every launcher runs; it runs the instance manager, llbot-manager.js, which
+      // runs each instance, llbot-core.js, as a child
+      input: { llbot: 'src/main/llbot.ts', 'llbot-manager': 'src/main/manager/index.ts', 'llbot-core': 'src/main/main.ts' },
       output: {
         entryFileNames: '[name].js',
         chunkFileNames: 'chunks/[name]-[hash].js',
@@ -88,8 +89,7 @@ export default defineConfig({
             { src: './output/builtin-packages/@luckylillia-dev/plugin-webui/lib/webui', dest: 'dist/webui', flatten: false },
             { src: './src/main/config/default_config.json', dest: 'dist/' },
             { src: './package-dist.json', dest: 'dist/', rename: 'package.json' },
-            { src: './doc/使用说明.txt', dest: 'dist/' },
-            { src: './doc/更新日志.txt', dest: 'dist/' },
+            { src: './docs/更新日志.txt', dest: 'dist/' },
           ],
         }),
       ],

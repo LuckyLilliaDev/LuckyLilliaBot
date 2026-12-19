@@ -10,6 +10,31 @@
  */
 export type PluginCategory = 'protocol' | 'adapter' | 'chat' | 'tool' | 'service' | 'theme' | 'other'
 
+/**
+ * A setting a plugin takes at launch (`llbot.launch`), from a flag, an environment variable or both, e.g.
+ * `{ field: 'port', arg: '--satori-port', env: 'SATORI_PORT' }`: `--satori-port=5500`, `--satori-port 5500` or
+ * `SATORI_PORT=5500` saves 5500 as the entry's `port`, as `--plugin-config` would, and enables the plugin.
+ */
+export interface LaunchSetting {
+  /**
+   * The config field the value goes to, as a path such as `port` or `http.port`. A segment `name[key=value]` picks
+   * the first item of the list `name` whose `key` is `value`, adding `{ key: value }` when there is none, e.g.
+   * `connect[type=ws].port`.
+   */
+  field: string
+  /** The flag: `--` and lower case letters, digits and `-`, none of LLBot's own (`--plugin*`, `--instance`, ...). */
+  arg?: string
+  /**
+   * The environment variable: upper case letters, digits and `_`, not LLBot's (`LLBOT_*`), Node's or the system's.
+   * An empty one counts as unset; a flag wins over a variable for the same field.
+   */
+  env?: string
+  /** Short names for values of the config, e.g. `{ mac: 'macos' }`; values without one go as they are. */
+  aliases?: Record<string, string>
+  /** Other fields it sets as well, by path, e.g. `{ 'connect[type=ws].enable': true }`. */
+  set?: Record<string, string | number | boolean>
+}
+
 /** The `llbot` field of a plugin's package.json. Its presence is what marks a package as a plugin. */
 export interface LLBotManifest {
   /** Its name in the WebUI, e.g. `关键词回复`; the package name without `luckylillia-plugin-` otherwise. Like `description`. */
@@ -63,4 +88,6 @@ export interface LLBotManifest {
    * WebUI build in a folder of its own.
    */
   webui?: string
+  /** Settings taken at launch from flags and environment variables; only installed plugins' are known. */
+  launch?: LaunchSetting[]
 }

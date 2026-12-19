@@ -8,6 +8,7 @@ import { contributionKey, useRegistry } from '../../plugin-host/registry'
 import { configurableSlots } from '../../plugin-host/slotLayout'
 import { showToast } from '../common'
 import type { PluginStatus } from '../../types/plugins'
+import { instanceStorageKey } from '../../utils/base'
 import { getPluginDetails, reloadPlugin, removeMissingPlugin, scanPlugins, TrustRequiredError, uninstallPlugin } from '../../utils/pluginApi'
 import PluginCard from './PluginCard'
 import { findConflicts, pluginDescription, pluginTitle } from './meta'
@@ -17,6 +18,7 @@ import { filterPluginItems, isInstalled, itemCategory, itemName, mergePluginItem
 import PluginConfigDialog from './PluginConfigDialog'
 import PluginDetailsDialog from './PluginDetailsDialog'
 import LocalInstallDialog, { type LocalInstalledPlugin } from './LocalInstallDialog'
+import { catalogInstallToast, planLocalInstallAction, requiresTrustPrompt, selectScannedEnableTargets } from './postInstall'
 import TrustDialog from './TrustDialog'
 
 const errorText = (e: unknown) => e instanceof Error ? e.message : String(e)
@@ -25,17 +27,24 @@ const LIST_PAGE_SIZE = 24
 const VIEW_KEY = 'llbot-plugins-browser'
 const LAYOUT_KEY = 'llbot-plugins-layout'
 type ListLayout = 'card' | 'list'
+interface TrustPrompt {
+  plugin: PluginStatus
+  go: () => Promise<void>
+  onCancel?: () => void
+}
 interface View extends PluginFilters { mode: string; page: number }
 const DEFAULT_VIEW: View = { mode: 'list', installation: 'all', category: 'all', status: 'all', origin: 'all', search: '', updatesOnly: false, page: 1 }
 function loadView(): View {
   try {
-    const saved = JSON.parse(sessionStorage.getItem(VIEW_KEY) ?? '{}')
+    const saved = JSON.parse(sessionStorage.getItem(instanceStorageKey(VIEW_KEY)) ?? '{}')
     return { ...DEFAULT_VIEW, ...saved, mode: 'list', installation: 'all', page: 1, updatesOnly: false }
   } catch { return DEFAULT_VIEW }
 }
 function loadLayout(): ListLayout {
   try {
-    return localStorage.getItem(LAYOUT_KEY) === 'list' ? 'list' : 'card'
+    const scoped = localStorage.getItem(instanceStorageKey(LAYOUT_KEY))
+    const value = scoped ?? localStorage.getItem(LAYOUT_KEY)
+    return value === 'list' ? 'list' : 'card'
   } catch { return 'card' }
 }
 const STATUS_OPTIONS: { value: StatusFilter; label: string }[] = [
@@ -57,7 +66,8 @@ const PluginsPage: React.FC = () => {
   const [editing, setEditing] = useState<PluginStatus | null>(null)
   const [detailsOf, setDetailsOf] = useState<PluginDetailsSource | null>(null)
   const closeDetails = useCallback(() => setDetailsOf(null), [])
-  const [trusting, setTrusting] = useState<{ plugin: PluginStatus; go: () => Promise<void> } | null>(null)
+  const [trustQueue, setTrustQueue] = useState<TrustPrompt[]>([])
+  const trusting = trustQueue[0] ?? null
   const [view, setView] = useState<View>(loadView)
   const [layout, setLayout] = useState<ListLayout>(loadLayout)
   const cardRefs = useRef(new Map<string, HTMLDivElement>())
@@ -72,8 +82,8 @@ const PluginsPage: React.FC = () => {
     } catch (e) { setListError(errorText(e)) }
   }, [])
   useEffect(() => { void refresh() }, [refresh])
-  useEffect(() => { sessionStorage.setItem(VIEW_KEY, JSON.stringify(view)) }, [view])
-  useEffect(() => { try { localStorage.setItem(LAYOUT_KEY, layout) } catch {} }, [layout])
+  useEffect(() => { sessionStorage.setItem(instanceStorageKey(VIEW_KEY), JSON.stringify(view)) }, [view])
+  useEffect(() => { try { localStorage.setItem(instanceStorageKey(LAYOUT_KEY), layout) } catch {} }, [layout])
   useEffect(() => () => { if (highlightTimer.current) clearTimeout(highlightTimer.current) }, [])
   const update = (patch: Partial<View>) => setView(previous => ({ ...previous, page: 1, ...patch }))
   const pageSize = layout === 'list' ? LIST_PAGE_SIZE : CARD_PAGE_SIZE
@@ -147,12 +157,16 @@ const PluginsPage: React.FC = () => {
     try { await task() } catch (e) { showToast(errorText(e), 'error') }
     finally { setBusy(previous => { const next = new Set(previous); next.delete(id); return next }) }
   }
-  const trustFirst = (plugin: PluginStatus, run: (trust: boolean) => Promise<void>) => {
+  const enqueueTrust = (prompt: TrustPrompt) => setTrustQueue(previous => (
+    previous.some(item => item.plugin.id === prompt.plugin.id) ? previous : [...previous, prompt]
+  ))
+  const shiftTrust = () => setTrustQueue(previous => previous.slice(1))
+  const trustFirst = (plugin: PluginStatus, run: (trust: boolean) => Promise<void>, onCancel?: () => void) => {
     const go = () => withBusy(plugin.id, () => run(true))
-    if (!plugin.builtin && plugin.trusted === false) return setTrusting({ plugin, go })
+    if (requiresTrustPrompt(plugin)) return enqueueTrust({ plugin, go, onCancel })
     return withBusy(plugin.id, () => run(false).catch(e => {
       if (!(e instanceof TrustRequiredError)) throw e
-      setTrusting({ plugin, go })
+      enqueueTrust({ plugin, go, onCancel })
     }))
   }
   const toggle = (plugin: PluginStatus, enabled: boolean) => {
@@ -170,7 +184,7 @@ const PluginsPage: React.FC = () => {
   const removeMissing = (plugin: PluginStatus, keepConfig: boolean) => withBusy(plugin.id, async () => {
     await removeMissingPlugin(plugin.id, keepConfig)
     await refresh()
-    showToast(`已移除「${pluginTitle(plugin)}」`, 'success')
+    showToast(`已移除 ${pluginTitle(plugin)}`, 'success')
   })
   const uninstall = (plugin: PluginStatus, keepConfig: boolean) => withBusy(plugin.id, async () => {
     const result = await uninstallPlugin(plugin.id, keepConfig)
@@ -178,7 +192,7 @@ const PluginsPage: React.FC = () => {
     for (const source of catalog.sources) source.state.refresh()
     const failed = result.instances.filter(instance => instance.status === 'failed')
     if (failed.length) showToast(`插件已移除，但部分实例未完成同步：${failed.map(instance => `${instance.instance}: ${instance.reason ?? '未知错误'}`).join('；')}`, 'warning')
-    else showToast(`已卸载「${pluginTitle(plugin)}」`, 'success')
+    else showToast(`已卸载 ${pluginTitle(plugin)}`, 'success')
   })
   const scan = async () => {
     if (packageBusy || scanning) return
@@ -191,12 +205,21 @@ const PluginsPage: React.FC = () => {
       for (const source of catalog.sources) source.state.refresh()
       setInstallingLocal(false)
       update({ installation: 'installed', search: '', category: 'all', status: 'all', origin: 'all', updatesOnly: false })
+      const toEnable = selectScannedEnableTargets(usePluginList.getState().plugins ?? [], added)
       showToast(
         parts.length ? `扫描完成：${parts.join('，')}` : '扫描完成，没有变化',
         'success',
         added.length ? 8000 : 3000,
         added.length ? { label: '定位到插件', onClick: () => jumpToPlugin(added[0]) } : undefined,
       )
+      for (const plugin of toEnable) {
+        const label = pluginTitle(plugin)
+        void trustFirst(plugin, async (trust) => {
+          const status = await usePluginList.getState().setEnabled(plugin.id, true, trust)
+          if (status.state === 'failed') showToast(`启用 ${label} 后运行出错：${status.error ?? '未知错误'}`, 'error')
+          else showToast(`已启用 ${label}`, 'success')
+        })
+      }
     } catch (e) { showToast(`扫描失败：${errorText(e)}`, 'error') }
     finally { setScanning(false) }
   }
@@ -223,13 +246,8 @@ const PluginsPage: React.FC = () => {
       if (!await source.state.install(entry.name, entry.version)) return
       await refresh()
       setItemOrder([])
-      const label = entry.title || entry.name
-      showToast(
-        `${reinstall ? '已重新安装' : '已安装'}「${label}」${reinstall ? '' : '（默认未启用）'}`,
-        'success',
-        8000,
-        { label: '定位到插件', onClick: () => jumpToPlugin(entry.name) },
-      )
+      const toast = catalogInstallToast(usePluginList.getState().plugins ?? [], entry, reinstall)
+      showToast(toast.message, toast.type, 8000, { label: '定位到插件', onClick: () => jumpToPlugin(toast.jumpName) })
     } catch (e) { showToast(errorText(e), 'error') }
   }
   const handleLocalInstalled = (installed?: LocalInstalledPlugin) => {
@@ -237,16 +255,27 @@ const PluginsPage: React.FC = () => {
     void refresh().then(() => {
       setItemOrder([])
       if (!installed) return
-      const label = installed.title || installed.name
-      showToast(
-        installed.updated
-          ? `已更新「${label}」${installed.version ? `至 v${installed.version}` : ''}`
-          : `已安装「${label}」（默认未启用）`,
-        'success',
-        8000,
-        { label: '定位到插件', onClick: () => jumpToPlugin(installed.name) },
+      const plan = planLocalInstallAction(usePluginList.getState().plugins ?? [], installed)
+      if (plan.kind === 'toast') {
+        showToast(plan.toast.message, plan.toast.type, 8000, { label: '定位到插件', onClick: () => jumpToPlugin(plan.toast.jumpName) })
+        return
+      }
+      const action = { label: '定位到插件', onClick: () => jumpToPlugin(plan.jumpName) }
+      void trustFirst(
+        plan.plugin,
+        async (trust) => {
+          const status = await usePluginList.getState().setEnabled(plan.plugin.id, true, trust)
+          if (status.state === 'failed') {
+            showToast(`已安装 ${plan.label}，但启用后运行出错：${status.error ?? '未知错误'}`, 'error', 8000, action)
+          } else {
+            showToast(`已安装并启用 ${plan.label}`, 'success', 8000, action)
+          }
+        },
+        () => {
+          showToast(`已安装 ${plan.label}（暂未启用）`, 'success', 8000, action)
+        },
       )
-    })
+    }).catch(e => showToast(errorText(e), 'error'))
   }
   const card = (item: PluginListItem) => {
     const { plugin, source, packageStatus, catalog: entry, updateInfo } = item
@@ -304,15 +333,14 @@ const PluginsPage: React.FC = () => {
                   </button>
                 ))}</div>
               </div>
-              <div className="ml-auto flex max-w-full flex-wrap items-center gap-2">
-                <SlotOutlet name="plugins.toolbar" />
-                <div className="inline-flex items-center rounded-xl bg-theme-item p-0.5" role="group" aria-label="视图切换">
+              <div className="w-full sm:w-auto sm:ml-auto flex max-w-full flex-wrap items-center justify-between sm:justify-end gap-2">
+                <div className="inline-flex items-center rounded-xl bg-theme-item p-0.5 shrink-0" role="group" aria-label="视图切换">
                   <button
                     type="button"
                     onClick={() => { setLayout('card'); update({ page: 1 }) }}
                     aria-pressed={layout === 'card'}
                     title="卡片视图"
-                    className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs transition-colors ${layout === 'card' ? 'bg-pink-500/15 text-pink-600 dark:text-pink-400 font-medium' : 'text-theme-muted hover:text-theme'}`}
+                    className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs whitespace-nowrap transition-colors ${layout === 'card' ? 'bg-pink-500/15 text-pink-600 dark:text-pink-400 font-medium' : 'text-theme-muted hover:text-theme'}`}
                   >
                     <LayoutGrid size={15} /><span className="hidden sm:inline">卡片</span>
                   </button>
@@ -321,15 +349,18 @@ const PluginsPage: React.FC = () => {
                     onClick={() => { setLayout('list'); update({ page: 1 }) }}
                     aria-pressed={layout === 'list'}
                     title="列表视图"
-                    className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs transition-colors ${layout === 'list' ? 'bg-pink-500/15 text-pink-600 dark:text-pink-400 font-medium' : 'text-theme-muted hover:text-theme'}`}
+                    className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs whitespace-nowrap transition-colors ${layout === 'list' ? 'bg-pink-500/15 text-pink-600 dark:text-pink-400 font-medium' : 'text-theme-muted hover:text-theme'}`}
                   >
                     <List size={15} /><span className="hidden sm:inline">列表</span>
                   </button>
                 </div>
-                {catalog.available && <button type="button" onClick={() => catalog.sources.forEach(source => source.state.refresh())} disabled={checking || packageBusy || !catalog.sources.length}
-                  title="检查更新" className="btn-glass inline-flex items-center gap-1.5 text-sm"><RefreshCw size={16} className={checking ? 'animate-spin' : ''} /><span className="hidden sm:inline">检查更新</span></button>}
-                <button type="button" disabled={scanning} onClick={() => setInstallingLocal(true)} className="btn-primary inline-flex items-center gap-1.5 text-sm"><FileUp size={16} />本地安装</button>
-                {added.map(c => <button key={contributionKey(c)} type="button" onClick={() => update({ mode: contributionKey(c) })} className="btn-glass text-sm">{titleOf(c)}</button>)}
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <SlotOutlet name="plugins.toolbar" />
+                  {catalog.available && <button type="button" onClick={() => catalog.sources.forEach(source => source.state.refresh())} disabled={checking || packageBusy || !catalog.sources.length}
+                    title="检查更新" aria-label="检查更新" className="btn-glass inline-flex items-center gap-1.5 text-sm whitespace-nowrap shrink-0"><RefreshCw size={16} className={checking ? 'animate-spin' : ''} /><span className="hidden sm:inline">检查更新</span></button>}
+                  <button type="button" disabled={scanning} onClick={() => setInstallingLocal(true)} className="btn-primary inline-flex items-center gap-1.5 text-sm whitespace-nowrap shrink-0"><FileUp size={16} />本地安装</button>
+                  {added.map(c => <button key={contributionKey(c)} type="button" onClick={() => update({ mode: contributionKey(c) })} className="btn-glass text-sm whitespace-nowrap shrink-0">{titleOf(c)}</button>)}
+                </div>
               </div>
             </div>
             <div className="space-y-1.5">
@@ -362,12 +393,12 @@ const PluginsPage: React.FC = () => {
               {view.installation !== 'uninstalled' && catalog.available && <label className="inline-flex shrink-0 items-center gap-1.5 px-1 text-xs text-theme-secondary"><input type="checkbox" checked={view.updatesOnly} onChange={event => update({ updatesOnly: event.target.checked })} className="accent-pink-500" />只看可更新{updateCount > 0 && ` (${updateCount})`}</label>}
             </div>
           </div>
-          {listError && <div role="alert" className="card p-4 flex items-center gap-3 text-sm"><p className="flex-1 text-red-500">加载已安装插件失败：{listError}</p><button type="button" onClick={() => void refresh()} className="btn-glass">重试</button></div>}
+          {listError && <div role="alert" className="card p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 text-sm"><p className="flex-1 min-w-0 text-red-500 break-words [overflow-wrap:anywhere]">加载已安装插件失败：{listError}</p><button type="button" onClick={() => void refresh()} className="btn-glass self-end sm:self-auto whitespace-nowrap shrink-0">重试</button></div>}
           {catalog.sources.map(({ key, state }) => {
             const errors = [state.installedError && `加载插件包失败：${state.installedError}`, state.updatesError && `检查更新失败：${state.updatesError}`, view.installation !== 'installed' && state.error && `加载市场目录失败：${state.error}`].filter(Boolean)
-            return errors.length ? <div key={key} role="alert" className="card p-4 flex items-start gap-3 text-sm"><div className="flex-1 min-w-0 space-y-1 text-red-500 break-words">{errors.map((error, index) => <p key={index}>{error}</p>)}</div><button type="button" disabled={checking || packageBusy} onClick={() => { state.refresh(); if (view.installation !== 'installed') state.retry() }} className="btn-glass">重试</button></div> : null
+            return errors.length ? <div key={key} role="alert" className="card p-4 flex flex-col sm:flex-row sm:items-start justify-between gap-2.5 sm:gap-3 text-sm"><div className="flex-1 min-w-0 space-y-1 text-red-500 break-words [overflow-wrap:anywhere]">{errors.map((error, index) => <p key={index}>{error}</p>)}</div><button type="button" disabled={checking || packageBusy} onClick={() => { state.refresh(); if (view.installation !== 'installed') state.retry() }} className="btn-glass self-end sm:self-auto whitespace-nowrap shrink-0">重试</button></div> : null
           })}
-          {view.installation !== 'installed' && !catalog.available && <div className="card p-5 text-sm text-theme-secondary">启用「插件市场」后可浏览未安装的插件。已安装插件仍可正常管理。</div>}
+          {view.installation !== 'installed' && !catalog.available && <div className="card p-5 text-sm text-theme-secondary">启用插件市场后可浏览未安装的插件。已安装插件仍可正常管理。</div>}
           {catalogLoading && <div className="flex items-center justify-center gap-2 py-4 text-sm text-theme-muted"><Loader2 size={18} className="animate-spin" />正在加载市场目录…</div>}
           {plugins === null && !listError ? <div className="flex justify-center py-12"><Loader2 size={32} className="animate-spin text-pink-500" /></div> : (
             <>
@@ -394,12 +425,25 @@ const PluginsPage: React.FC = () => {
         </>
       ) : addedView && (
         <>
-          <div className="flex items-center gap-3"><button type="button" onClick={() => update({ mode: 'list' })} className="btn-glass inline-flex items-center gap-1.5 text-sm"><ArrowLeft size={16} />返回插件</button><h3 className="font-medium text-theme">{titleOf(addedView)}</h3></div>
-          <PluginBoundary key={contributionKey(addedView)} owner={addedView.owner} failure={{ key: contributionKey(addedView), where: `插件页的「${titleOf(addedView)}」` }}><addedView.component configAction={configAction} showDetails={setDetailsOf} /></PluginBoundary>
+          <div className="flex items-center gap-3"><button type="button" onClick={() => update({ mode: 'list' })} className="btn-glass inline-flex items-center gap-1.5 text-sm whitespace-nowrap shrink-0"><ArrowLeft size={16} />返回插件</button><h3 className="font-medium text-theme min-w-0 truncate">{titleOf(addedView)}</h3></div>
+          <PluginBoundary key={contributionKey(addedView)} owner={addedView.owner} failure={{ key: contributionKey(addedView), where: `插件页的 ${titleOf(addedView)} ` }}><addedView.component configAction={configAction} showDetails={setDetailsOf} /></PluginBoundary>
         </>
       )}
       {installingLocal && <LocalInstallDialog scanning={scanning} busy={packageBusy} onScan={scan} onClose={() => setInstallingLocal(false)} onInstalled={handleLocalInstalled} />}
-      {trusting && <TrustDialog plugin={trusting.plugin} onCancel={() => setTrusting(null)} onConfirm={() => { setTrusting(null); void trusting.go() }} />}
+      {trusting && (
+        <TrustDialog
+          key={trusting.plugin.id}
+          plugin={trusting.plugin}
+          onCancel={() => {
+            shiftTrust()
+            trusting.onCancel?.()
+          }}
+          onConfirm={() => {
+            shiftTrust()
+            void trusting.go()
+          }}
+        />
+      )}
       {detailsOf && <PluginDetailsDialog source={detailsOf} onClose={closeDetails} />}
       {editing && <PluginConfigDialog plugin={editing} plugins={plugins ?? []} removable={(countByName.get(editing.name) ?? 0) > 1} onClose={() => setEditing(null)} />}
     </div>

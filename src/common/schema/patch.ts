@@ -7,6 +7,8 @@ export type ConfigPatch =
   | { kind: 'merge'; value: Record<string, unknown> }
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+/** `name[key=value]`: the first item of the list `name` whose `key` is `value` (added when there is none) */
+const SELECTOR = /^([^[\]=]+)\[([^[\]=]+)=([^[\]]*)\]$/
 
 export class ConfigPatchError extends Error {}
 
@@ -29,7 +31,7 @@ function assertSafeObject(value: unknown, context: string): void {
   }
   if (!isPlainObject(value)) return
   for (const key of Object.keys(value)) {
-    if (FORBIDDEN_KEYS.has(key)) throw new ConfigPatchError(`${context} 包含非法键名「${key}」`)
+    if (FORBIDDEN_KEYS.has(key)) throw new ConfigPatchError(`${context} 包含非法键名 ${key}`)
     assertSafeObject(value[key], context)
   }
 }
@@ -114,7 +116,7 @@ function formatAvailableFields(dict: Record<string, SchemaNode>): string {
 function unknownFieldError(label: string | undefined, pathText: string, dict: Record<string, SchemaNode>): ConfigPatchError {
   const prefix = label ? `${label} ` : ''
   const available = formatAvailableFields(dict)
-  return new ConfigPatchError(`${prefix}没有配置项「${pathText}」${available ? `，可用字段：${available}` : ''}`)
+  return new ConfigPatchError(`${prefix}没有配置项 ${pathText}${available ? `，可用字段：${available}` : ''}`)
 }
 
 function parseBool(raw: string): boolean | undefined {
@@ -160,12 +162,12 @@ export function coerceValue(raw: string, node: SchemaNode | null, pathText: stri
   if (node.type === 'string') return raw
   if (node.type === 'boolean') {
     const value = parseBool(raw)
-    if (value === undefined) throw new ConfigPatchError(`配置项「${pathText}」需要布尔值（true / false），收到「${raw}」`)
+    if (value === undefined) throw new ConfigPatchError(`配置项 ${pathText} 需要布尔值（true / false），收到 ${raw}`)
     return value
   }
   if (node.type === 'number' || node.type === 'natural' || node.type === 'percent') {
     const value = parseNumber(raw)
-    if (value === undefined) throw new ConfigPatchError(`配置项「${pathText}」需要数字，收到「${raw}」`)
+    if (value === undefined) throw new ConfigPatchError(`配置项 ${pathText} 需要数字，收到 ${raw}`)
     return value
   }
   if (node.type === 'const') {
@@ -173,15 +175,15 @@ export function coerceValue(raw: string, node: SchemaNode | null, pathText: stri
     if (typeof node.value === 'boolean' && parseBool(raw) === node.value) return node.value
     if (typeof node.value === 'number' && parseNumber(raw) === node.value) return node.value
     if (node.value === null && raw.trim() === 'null') return null
-    throw new ConfigPatchError(`配置项「${pathText}」只能为「${String(node.value)}」，收到「${raw}」`)
+    throw new ConfigPatchError(`配置项 ${pathText} 只能为 ${String(node.value)}，收到 ${raw}`)
   }
   if (node.type === 'array' || node.type === 'tuple') {
     const trimmed = raw.trim()
     if (!trimmed) return []
     if (trimmed.startsWith('[')) {
-      const parsed = parseJsonLike(trimmed, `配置项「${pathText}」`)
-      if (!Array.isArray(parsed)) throw new ConfigPatchError(`配置项「${pathText}」需要数组`)
-      assertSafeObject(parsed, `配置项「${pathText}」`)
+      const parsed = parseJsonLike(trimmed, `配置项 ${pathText}`)
+      if (!Array.isArray(parsed)) throw new ConfigPatchError(`配置项 ${pathText} 需要数组`)
+      assertSafeObject(parsed, `配置项 ${pathText}`)
       return parsed
     }
     return trimmed.split(',').map((part, index) => {
@@ -190,9 +192,9 @@ export function coerceValue(raw: string, node: SchemaNode | null, pathText: stri
     })
   }
   if (node.type === 'object' || node.type === 'dict' || node.type === 'intersect') {
-    const parsed = parseJsonLike(raw.trim(), `配置项「${pathText}」`)
-    if (!isPlainObject(parsed)) throw new ConfigPatchError(`配置项「${pathText}」需要 JSON 对象`)
-    assertSafeObject(parsed, `配置项「${pathText}」`)
+    const parsed = parseJsonLike(raw.trim(), `配置项 ${pathText}`)
+    if (!isPlainObject(parsed)) throw new ConfigPatchError(`配置项 ${pathText} 需要 JSON 对象`)
+    assertSafeObject(parsed, `配置项 ${pathText}`)
     return parsed
   }
   if (node.type === 'union') {
@@ -204,7 +206,7 @@ export function coerceValue(raw: string, node: SchemaNode | null, pathText: stri
         if (typeof option.value === 'number' && parseNumber(raw) === option.value) return option.value
       }
       const choices = view.options.map(option => String(option.value)).join(' / ')
-      throw new ConfigPatchError(`配置项「${pathText}」可选值为 ${choices}，收到「${raw}」`)
+      throw new ConfigPatchError(`配置项 ${pathText} 可选值为 ${choices}，收到 ${raw}`)
     }
     if (view.kind === 'optional') {
       if (raw.trim() === 'null') return null
@@ -222,8 +224,8 @@ export function coerceValue(raw: string, node: SchemaNode | null, pathText: stri
     const members = node.list ?? []
     const trimmed = raw.trim()
     if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
-      const parsed = parseJsonLike(trimmed, `配置项「${pathText}」`)
-      assertSafeObject(parsed, `配置项「${pathText}」`)
+      const parsed = parseJsonLike(trimmed, `配置项 ${pathText}`)
+      assertSafeObject(parsed, `配置项 ${pathText}`)
       return parsed
     }
     for (const member of members) {
@@ -285,8 +287,10 @@ function setAtPath(
 ): void {
   if (!path.length) throw new ConfigPatchError('配置项路径不能为空')
   for (const segment of path) {
-    if (!segment || FORBIDDEN_KEYS.has(segment)) {
-      throw new ConfigPatchError(`配置项路径「${path.join('.')}」包含非法段「${segment}」`)
+    const selector = SELECTOR.exec(segment)
+    const keys = selector ? [selector[1], selector[2]] : [segment]
+    if (!segment || keys.some(key => FORBIDDEN_KEYS.has(key))) {
+      throw new ConfigPatchError(`配置项路径 ${path.join('.')} 包含非法段 ${segment}`)
     }
   }
 
@@ -299,14 +303,14 @@ function setAtPath(
     const resolved = unwrap(schema)
 
     if (resolved?.type === 'array' || resolved?.type === 'tuple' || Array.isArray(container)) {
-      if (!Array.isArray(container)) throw new ConfigPatchError(`配置项「${prefix}」所在的父级不是数组`)
+      if (!Array.isArray(container)) throw new ConfigPatchError(`配置项 ${prefix} 所在的父级不是数组`)
       if (!/^(?:0|[1-9]\d*)$/.test(segment)) {
-        throw new ConfigPatchError(`配置项「${prefix}」需要非负整数数组下标，收到「${segment}」`)
+        throw new ConfigPatchError(`配置项 ${prefix} 需要非负整数数组下标，收到 ${segment}`)
       }
       const index = Number(segment)
       const itemNode = resolved?.type === 'tuple' ? (resolved.list?.[index] ?? null) : (resolved?.inner ?? null)
       if (index > container.length) {
-        throw new ConfigPatchError(`配置项「${prefix}」数组下标越界（当前长度 ${container.length}，最大可用下标 ${container.length}）`)
+        throw new ConfigPatchError(`配置项 ${prefix} 数组下标越界（当前长度 ${container.length}，最大可用下标 ${container.length}）`)
       }
       if (isLast) {
         const value = coerceValue(raw, itemNode, prefix)
@@ -329,7 +333,29 @@ function setAtPath(
     }
 
     if (!isPlainObject(container)) {
-      throw new ConfigPatchError(`配置项「${prefix}」的父级「${path.slice(0, i).join('.')}」不是对象`)
+      throw new ConfigPatchError(`配置项 ${prefix} 的父级 ${path.slice(0, i).join('.')} 不是对象`)
+    }
+    const selector = SELECTOR.exec(segment)
+    if (selector) {
+      if (isLast) throw new ConfigPatchError(`配置项 ${prefix} 选中的是列表中的一项，要再写出它的字段`)
+      const [, key, field, wanted] = selector
+      const dict = objectDictOf(schema, container)
+      if (dict && !Object.hasOwn(dict, key)) throw unknownFieldError(label, path.slice(0, i).concat(key).join('.'), dict)
+      const listNode = unwrap(dict ? dict[key] : null)
+      if (listNode && listNode.type !== 'array') throw new ConfigPatchError(`配置项 ${prefix}：${key} 不是列表`)
+      if (container[key] === undefined) container[key] = []
+      const list = container[key]
+      if (!Array.isArray(list)) throw new ConfigPatchError(`配置项 ${prefix}：${key} 不是列表`)
+      const itemNode = listNode?.inner ?? null
+      let item = list.find(candidate => isPlainObject(candidate) && String(candidate[field]) === wanted)
+      if (!item) {
+        const fieldNode = objectDictOf(itemNode, { [field]: wanted })?.[field] ?? null
+        item = { [field]: coerceValue(wanted, fieldNode, `${prefix}.${field}`) }
+        list.push(item)
+      }
+      container = item
+      schema = itemNode
+      continue
     }
     const dict = objectDictOf(schema, container)
     if (dict && !Object.hasOwn(dict, segment)) {

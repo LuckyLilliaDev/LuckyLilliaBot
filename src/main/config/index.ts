@@ -76,7 +76,7 @@ function overlayEnv(config: LLBotConfig, warn: (message: string) => void): Map<s
       if (value !== undefined) source = { by: arg, value }
       else if (!warned.has(arg)) {
         warned.add(arg)
-        warn(`启动参数 ${arg} 的值「${flag}」不能用，忽略`)
+        warn(`启动参数 ${arg} 的值 ${flag} 无效，已忽略`)
       }
     }
     if (source.value === undefined) continue
@@ -268,7 +268,7 @@ export class WebUITokenUtil {
   private token: string = ''
   private mtimeMs = -1
 
-  /** The path is looked up on use: it depends on the instance, which is only fixed after the startup migration. */
+  /** Looked up on use so test suites that redirect DATA_DIR take effect. */
   constructor(private readonly tokenPath: () => string) {}
 
   /**

@@ -213,6 +213,7 @@ function decodeGroupMessage(host: DecodeHost, data: UserMessage, atBot: boolean)
   }
   const quote = decodeQuote(host, data)
   if (quote) elements.unshift(quote)
+  rememberWords(host, data)
 
   const userId = data.author.member_openid ?? data.author.id
   const user = decodeUser(host, userId, data.author.username, data.author.bot)
@@ -240,6 +241,7 @@ function decodePrivateMessage(host: DecodeHost, data: UserMessage): SatoriEvent 
   const elements = decodeContent(host, data)
   const quote = decodeQuote(host, data)
   if (quote) elements.unshift(quote)
+  rememberWords(host, data)
   return host.event('message-created', {
     referrer: { msg_id: data.id },
     message: { id: data.id, content: elements.join(''), created_at: at },
@@ -464,13 +466,37 @@ function decodeAttachment(attachment: Attachment): h {
   return h.file(url, { title: attachment.filename })
 }
 
-// message_type 103: msg_elements holds the quoted message, rendered as text by the platform
+// message_type 103: msg_elements holds the quoted message, rendered as text by the platform. It names no author, so
+// the author comes from the messages seen and sent before, the bot's own included
 function decodeQuote(host: DecodeHost, data: UserMessage): h | undefined {
   const ref = sceneValue(data, 'ref_msg_idx')
   if (!ref && data.message_type !== 103) return
   const quoted = data.msg_elements?.[0]
   const id = (ref && host.passive.messageIdOf(ref)) || ref || quoted?.msg_idx || ''
-  return h('quote', { id }, quoted ? decodeQuotedElement(quoted) : [])
+  const children = quoted ? decodeQuotedElement(quoted) : []
+  const author = quoteAuthor(host, quoted, ref || quoted?.msg_idx, channelOf(data))
+  if (author) children.unshift(author)
+  return h('quote', { id }, children)
+}
+
+function quoteAuthor(host: DecodeHost, quoted: MessageElement | undefined, ref: string | undefined, channelId: string): h | undefined {
+  const given = quoted?.author
+  const givenId = given?.member_openid ?? given?.user_openid ?? given?.id
+  if (givenId) {
+    const self = givenId === host.botOpenid || givenId === host.selfId
+    const user = decodeUser(host, self ? host.selfId : givenId, given?.member_nickname ?? given?.username, given?.bot)
+    return h('author', { id: user.id, name: user.name, avatar: user.avatar, ...self ? { self: true } : {} })
+  }
+  // A quoted message that quotes another comes as a TMP_ index of its own: then only its words tell
+  const known = (ref ? host.passive.authorOf(ref) : undefined)
+    ?? (quoted?.content ? host.passive.authorByContent(channelId, quotedText(quoted.content)) : undefined)
+  if (!known) return
+  return h('author', {
+    id: known.id,
+    name: known.name ?? host.names?.get('qq', known.id),
+    avatar: `https://q.qlogo.cn/qqapp/${host.selfId}/${known.id}/640`,
+    ...known.self ? { self: true } : {},
+  })
 }
 
 function decodeQuotedElement(element: MessageElement): h[] {
@@ -495,7 +521,23 @@ function quotedText(text: string): string {
 
 function rememberRef(host: DecodeHost, data: UserMessage) {
   const ref = sceneValue(data, 'msg_idx')
-  if (ref) host.passive.rememberRef(data.id, ref)
+  if (!ref) return
+  host.passive.rememberRef(data.id, ref)
+  const id = data.author.member_openid ?? data.author.user_openid ?? data.author.id
+  if (!id) return
+  host.passive.rememberAuthor(ref, { id, name: data.author.member_nickname ?? data.author.username })
+}
+
+/** Its words, for quotes of it that cite no REFIDX_; after its own quote is read, which may have the same words */
+function rememberWords(host: DecodeHost, data: UserMessage) {
+  const id = data.author.member_openid ?? data.author.user_openid ?? data.author.id
+  if (id) host.passive.rememberContent(channelOf(data), data.content ?? '', { id, name: data.author.member_nickname ?? data.author.username })
+}
+
+/** The channel of a group or C2C message, as the events name it */
+function channelOf(data: UserMessage): string {
+  const group = data.group_openid ?? data.group_id
+  return group ?? privateChannel(data.author.user_openid ?? data.author.id)
 }
 
 /** Lets replies cite the event; the referrer naming it */
