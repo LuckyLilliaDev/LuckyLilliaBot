@@ -76,10 +76,11 @@ describe('the tools service', () => {
   })
 
   it('removes the tools of a plugin when it stops', async () => {
-    const fiber = await ctx.use(plugin((ctx) => {
+    const fiber = ctx.use(plugin((ctx) => {
       ctx.tool(echo('mine'))
       ctx.tools.register(echo('also_mine'))
     }))
+    await fiber
     ctx.tool(echo('host'))
     expect(ctx.tools.list().map(tool => tool.name)).toEqual(['also_mine', 'host', 'mine'])
     await fiber.dispose()
@@ -148,7 +149,8 @@ describe('builtin:tools', () => {
     expect(builtin.config).toBeUndefined()
 
     const app = new Context()
-    const fiber = await app.use(ToolsPlugin)
+    const fiber = app.use(ToolsPlugin)
+    await fiber
     expect(app.get('tools')).toBeDefined()
     await app.use(plugin(ctx => ctx.tool(echo('from_plugin'))))
     expect(app.tools.list().map(tool => tool.name)).toEqual(['from_plugin'])
