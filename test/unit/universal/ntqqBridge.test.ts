@@ -1,10 +1,11 @@
 import h from '@satorijs/element'
 import { Channel } from '@satorijs/protocol'
-import { Context } from 'cordis'
+import { Context, Service } from 'cordis'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Bot, NeutralEvent, Session } from '@luckylillia-dev/plugin-sdk'
 import BotsService, { type Place } from '@/universal/bots'
 import {
+  decodeHtmlEntities,
   encodeNTQQMessageId,
   enrichEmptyQuoteElements,
   enrichMessageContent,
@@ -17,7 +18,8 @@ import {
 import SatoriAdapter from '@/plugin/internal/adapter/satori/adapter'
 
 const SAMPLE_FORWARD_XML = `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
-<msg serviceID="35" templateID="1" action="viewMultiMsg" brief="[聊天记录]" m_resid="res-xml-001" m_fileName="MultiMsg" tSum="2">
+<msg serviceID="35" templateID="1" action="viewMultiMsg" brief="[聊天记录]"
+  m_resid="res-xml-001" m_fileName="MultiMsg" tSum="2">
   <item layout="1">
     <title size="34">群聊的聊天记录</title>
     <title size="26">阿明: 周六去露营吗 &amp; 带帐篷</title>
@@ -108,6 +110,9 @@ describe('NTQQ bridge helpers', () => {
     const fileOnly = [{ elementType: 3, fileElement: { fileUuid: 'f1', fileName: 'a.txt' } }]
     const replyAndForward = [{ elementType: 7, replyElement: { replyMsgSeq: 10 } }, ...forwardOnly]
     const textAndForward = [{ elementType: 1, textElement: { atType: 0, content: 'hi' } }, ...forwardOnly]
+    const unknownAtType = [{ elementType: 1, textElement: { atType: 3, content: 'ignored' } }, ...forwardOnly]
+    const atAll = [{ elementType: 1, textElement: { atType: 1, content: '' } }]
+    const atOne = [{ elementType: 1, textElement: { atType: 2, atUin: 123, content: '' } }]
 
     expect(hasNTQQDecodableElements(forwardOnly)).toBe(false)
     expect(hasNTQQDecodableElements(fileOnly)).toBe(false)
@@ -115,6 +120,39 @@ describe('NTQQ bridge helpers', () => {
     expect(hasNTQQNonReplyDecodableElements(replyAndForward)).toBe(false)
     expect(hasNTQQDecodableElements(textAndForward)).toBe(true)
     expect(hasNTQQNonReplyDecodableElements(textAndForward)).toBe(true)
+    expect(hasNTQQNonReplyDecodableElements(unknownAtType)).toBe(false)
+    expect(hasNTQQDecodableElements(unknownAtType)).toBe(false)
+    expect(hasNTQQNonReplyDecodableElements(atAll)).toBe(true)
+    expect(hasNTQQNonReplyDecodableElements(atOne)).toBe(true)
+  })
+
+  it('decodes entities in a single pass, bounds oversized XML, and skips h.parse on non-empty quotes', () => {
+    expect(decodeHtmlEntities('plain text')).toBe('plain text')
+    expect(decodeHtmlEntities('a &amp; b &lt;c&gt; &quot;d&quot; &#39;e&#39;&#44;&#91;x&#93;')).toBe(
+      'a & b <c> "d" \'e\',[x]',
+    )
+
+    const hugeXml = `<msg serviceID="35" m_resid="res-big">${'x'.repeat(100_000)}<title>ignored</title></msg>`
+    const parsed = extractMultiForwardXmlPreview(hugeXml)
+    expect(parsed.isMultiMsg).toBe(true)
+    expect(parsed.resId).toBe('res-big')
+    expect(parsed.preview).toBe('')
+
+    const parseSpy = vi.spyOn(h, 'parse')
+    try {
+      expect(enrichEmptyQuoteElements('普通消息', () => [h('forward', { id: 'r1' })])).toBe('普通消息')
+      expect(enrichEmptyQuoteElements('<quote id="2|1|1">已有内容</quote>看看', () => [h('forward', { id: 'r1' })])).toBe(
+        '<quote id="2|1|1">已有内容</quote>看看',
+      )
+      expect(parseSpy).not.toHaveBeenCalled()
+
+      expect(
+        enrichEmptyQuoteElements('<quote id="2|1|1"></quote>看看', () => [h('forward', { id: 'r1' })]),
+      ).toBe('<quote id="2|1|1"><forward id="r1"/></quote>看看')
+      expect(parseSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      parseSpy.mockRestore()
+    }
   })
 
   it('enriches message content without duplicating existing elements or ignoring quoted forwards', () => {
@@ -160,7 +198,7 @@ describe('NTQQEventBridge integrated with BotsService', () => {
       messages.push(session)
       return next()
     })
-    ctx.on('bot/session', session => {
+    ctx.on('bot/session', (session) => {
       taps.push(session)
     })
 
@@ -390,7 +428,7 @@ describe('NTQQEventBridge integrated with BotsService', () => {
       return next()
     })
 
-    // Order A: nt/message-created fires first, then protocol dispatches the same msgId
+    // Order A: nt/message-created fires first, then protocol dispatches the same msgId multiple times
     await emitNT(ctx, 'nt/message-created', {
       message: {
         msgTime: 1700000040,
@@ -401,17 +439,19 @@ describe('NTQQEventBridge integrated with BotsService', () => {
         elements: [{ elementType: 16, multiForwardMsgElement: { resId: 'res-dup-1' } }],
       },
     })
-    await ctx.bots.dispatch(bot, {
-      sn: 1,
-      type: 'message-created',
-      self_id: bot.selfId,
-      platform: bot.platform,
-      timestamp: Date.now(),
-      user: { id: '10001' },
-      guild: { id: '595858270' },
-      channel: { id: '595858270', type: Channel.Type.TEXT },
-      message: { id: '2|595858270|401', content: '<forward id="res-dup-1"/>' },
-    })
+    for (let i = 0; i < 2; i++) {
+      await ctx.bots.dispatch(bot, {
+        sn: 1 + i,
+        type: 'message-created',
+        self_id: bot.selfId,
+        platform: bot.platform,
+        timestamp: Date.now(),
+        user: { id: '10001' },
+        guild: { id: '595858270' },
+        channel: { id: '595858270', type: Channel.Type.TEXT },
+        message: { id: '2|595858270|401', content: '<forward id="res-dup-1"/>' },
+      })
+    }
     expect(messages).toHaveLength(1)
 
     // Order B: protocol dispatches first, then nt/message-created arrives
@@ -467,11 +507,150 @@ describe('NTQQEventBridge integrated with BotsService', () => {
     expect(messages[0].elements.map(el => el.type)).toEqual(['quote', 'forward'])
     expect(messages[0].elements[0].attrs.id).toBe('2|595858270|500')
     expect(messages[0].elements[1].attrs.id).toBe('res-reply-fallback')
+
+    // C2C reply+forward also emits <quote> and populates cached quoted forward children
+    await emitNT(ctx, 'nt/message-created', {
+      message: {
+        msgTime: 1700000051,
+        msgSeq: 600,
+        chatType: 1,
+        peerUid: 'u_friend',
+        peerUin: 20002,
+        senderUin: 20002,
+        elements: [{ elementType: 16, multiForwardMsgElement: { resId: 'res-c2c-quoted' } }],
+      },
+    })
+    await emitNT(ctx, 'nt/message-created', {
+      message: {
+        msgTime: 1700000052,
+        msgSeq: 601,
+        chatType: 1,
+        peerUid: 'u_friend',
+        peerUin: 20002,
+        senderUin: 20002,
+        elements: [
+          { elementType: 7, replyElement: { replyMsgSeq: 600 } },
+          { elementType: 16, multiForwardMsgElement: { resId: 'res-c2c-reply-fwd' } },
+        ],
+      },
+    })
+    await vi.advanceTimersByTimeAsync(600)
+    expect(messages).toHaveLength(3)
+    expect(messages[2].elements[0].type).toBe('quote')
+    expect(messages[2].elements[0].attrs.id).toBe('1|u_friend|600')
+    expect(messages[2].elements[0].children[0]).toMatchObject({ type: 'forward', attrs: { id: 'res-c2c-quoted' } })
+    expect(messages[2].elements[1]).toMatchObject({ type: 'forward', attrs: { id: 'res-c2c-reply-fwd' } })
   })
 
-  it('bridges nt/group-nudge and nt/friend-nudge to bot/event and bot/session with cross-source deduplication', async () => {
+  it('cancels pending reply-fallback timers when a bot is unregistered', async () => {
+    vi.useFakeTimers()
+    const tempCtx = new Context()
+    try {
+      await tempCtx.use(BotsService)
+      const tempBot = makeNtBot('9990001')
+      const unregister = tempCtx.bots.register(tempBot)
+
+      const messages: Session[] = []
+      tempCtx.on('bot/message', (session, next) => {
+        messages.push(session)
+        return next()
+      })
+
+      await emitNT(tempCtx, 'nt/message-created', {
+        message: {
+          msgTime: 1700000060,
+          msgSeq: 610,
+          chatType: 2,
+          peerUid: '595858270',
+          senderUin: 10001,
+          elements: [
+            { elementType: 7, replyElement: { replyMsgSeq: 609 } },
+            { elementType: 16, multiForwardMsgElement: { resId: 'res-cancelled' } },
+          ],
+        },
+      })
+      unregister()
+      await vi.advanceTimersByTimeAsync(600)
+      expect(messages).toHaveLength(0)
+    } finally {
+      await tempCtx.fiber.dispose()
+    }
+  })
+
+  it('populates member roles and falls back to ntUserApi.getUserByUid when nicknames are absent', async () => {
+    const getUserByUid = vi.fn(async (uid: string) => ({ nick: uid === 'u_10001' ? 'API昵称' : '好友昵称' }))
+    class MockUserApi extends Service {
+      getUserByUid = getUserByUid
+      constructor(c: Context) {
+        super(c, 'ntUserApi')
+      }
+    }
+    await ctx.use(MockUserApi)
+
+    const messages: Session[] = []
+    ctx.on('bot/message', (session, next) => {
+      messages.push(session)
+      return next()
+    })
+
+    await emitNT(ctx, 'nt/message-created', {
+      message: {
+        msgTime: 1700000070,
+        msgSeq: 701,
+        chatType: 2,
+        peerUid: '595858270',
+        peerUin: 595858270,
+        senderUin: 10001,
+        senderUid: 'u_10001',
+        memberRole: 3,
+        elements: [{ elementType: 16, multiForwardMsgElement: { resId: 'res-role-1' } }],
+      },
+    })
+    await emitNT(ctx, 'nt/message-created', {
+      message: {
+        msgTime: 1700000071,
+        msgSeq: 702,
+        chatType: 1,
+        peerUid: 'u_friend',
+        peerUin: 20002,
+        senderUin: 20002,
+        senderUid: 'u_friend',
+        elements: [{ elementType: 16, multiForwardMsgElement: { resId: 'res-direct-nick' } }],
+      },
+    })
+
+    expect(messages).toHaveLength(2)
+    expect(messages[0].event.user?.name).toBe('API昵称')
+    expect(messages[0].event.member?.roles).toEqual([{ id: '3', name: 'admin' }])
+    expect(messages[1].event.user?.name).toBe('好友昵称')
+    expect(messages[1].event.channel?.name).toBe('好友昵称')
+    // peerUid === senderUid reuses the single resolved nick without a duplicate lookup
+    expect(getUserByUid).toHaveBeenCalledTimes(2)
+  })
+
+  it('disambiguates multiple NTQQ bots via qqProtocol.selfInfo without throwing', async () => {
+    const secondBot = makeNtBot('888888888')
+    ctx.bots.register(secondBot)
+    class MockProtocol extends Service {
+      selfInfo = { uin: '888888888' }
+      constructor(c: Context) {
+        super(c, 'qqProtocol')
+      }
+    }
+    await ctx.use(MockProtocol)
+
     const events: Session[] = []
-    ctx.on('bot/event', session => {
+    ctx.on('bot/event', (session) => {
+      events.push(session)
+    })
+    await emitNT(ctx, 'nt/group-disband', { groupCode: 595858270, operatorUin: 10001 })
+    expect(events).toHaveLength(1)
+    expect(events[0].selfId).toBe('888888888')
+  })
+
+  it('bridges group and friend nudges with actor userId and cross-source deduplication', async () => {
+    const events: Session[] = []
+    ctx.on('bot/event', (session) => {
       events.push(session)
     })
 
@@ -494,7 +673,7 @@ describe('NTQQEventBridge integrated with BotsService', () => {
       selfId: '3485296518',
       guildId: '595858270',
       channelId: '595858270',
-      userId: '3485296518',
+      userId: '1872581107',
       isDirect: false,
     })
     expect(events[0].event.operator).toEqual({ id: '1872581107' })
@@ -559,7 +738,7 @@ describe('NTQQEventBridge integrated with BotsService', () => {
       type: 'internal',
       channelId: 'private:20002',
       guildId: undefined,
-      userId: '3485296518',
+      userId: '20002',
       isDirect: true,
     })
     expect(events[2].event.operator).toEqual({ id: '20002' })
@@ -572,7 +751,7 @@ describe('NTQQEventBridge integrated with BotsService', () => {
       suffix: '的脸颊',
     })
 
-    // Private poke initiated by bot -> operator is bot, user is friend
+    // Private poke initiated by bot -> operator and user are bot, target_id is friend
     await emitNT(ctx, 'nt/friend-nudge', {
       uin: 20002,
       isSelfSend: true,
@@ -582,19 +761,25 @@ describe('NTQQEventBridge integrated with BotsService', () => {
     })
     expect(events).toHaveLength(4)
     expect(events[3].event.operator).toEqual({ id: '3485296518' })
-    expect(events[3].userId).toBe('20002')
+    expect(events[3].userId).toBe('3485296518')
+    expect(events[3].event._data).toMatchObject({ user_id: '3485296518', target_id: '20002' })
   })
 
   it('bridges friend-added, friend-deleted, and unbridged group/profile NTQQ notice events', async () => {
     const events: Session[] = []
-    ctx.on('bot/event', session => {
+    ctx.on('bot/event', (session) => {
       events.push(session)
     })
 
     await emitNT(ctx, 'nt/friend-added', { uin: 20001, uid: 'u_1' })
     await emitNT(ctx, 'nt/friend-removed', { uin: 20001, uid: 'u_1' })
     await emitNT(ctx, 'nt/group-disband', { groupCode: 595858270, operatorUin: 10001 })
-    await emitNT(ctx, 'nt/group-admin-changed', { groupCode: 595858270, targetUin: 10002, operatorUin: 10001, isSet: true })
+    await emitNT(ctx, 'nt/group-admin-changed', {
+      groupCode: 595858270,
+      targetUin: 10002,
+      operatorUin: 10001,
+      isSet: true,
+    })
     await emitNT(ctx, 'nt/group-mute', { groupCode: 595858270, memberUin: 10002, operatorUin: 10001, duration: 600 })
     await emitNT(ctx, 'nt/group-whole-mute', { groupCode: 595858270, operatorUin: 10001, isMute: true })
     await emitNT(ctx, 'nt/group-essence-message-changed', {
@@ -632,15 +817,25 @@ describe('NTQQEventBridge integrated with BotsService', () => {
       'ntqq/pin-changed',
     ])
 
-    expect(events[0]).toMatchObject({ type: 'friend-added', userId: '20001', channelId: 'private:20001', isDirect: true })
-    expect(events[1]).toMatchObject({ type: 'friend-deleted', userId: '20001', channelId: 'private:20001', isDirect: true })
+    expect(events[0]).toMatchObject({
+      type: 'friend-added',
+      userId: '20001',
+      channelId: 'private:20001',
+      isDirect: true,
+    })
+    expect(events[1]).toMatchObject({
+      type: 'friend-deleted',
+      userId: '20001',
+      channelId: 'private:20001',
+      isDirect: true,
+    })
     expect(events[3].event.member?.roles).toEqual([{ id: '3', name: 'admin' }])
     expect(events[6].messageId).toBe('2|595858270|777')
     expect(events[7].event.member?.nick).toBe('新名片')
     expect(events[9].event.user).toEqual({ id: '10003', name: '点赞侠' })
   })
 
-  it('respects listener scope policy and routes bot self-forwards to bot/event instead of bot/message', async () => {
+  it('respects guild and user scope policies on nudges and routes bot self-forwards to bot/event', async () => {
     const owners = new WeakMap<object, string>()
     const scopes: Record<string, (place: Place) => boolean> = {}
     ctx.bots.usePolicy({
@@ -653,20 +848,29 @@ describe('NTQQEventBridge integrated with BotsService', () => {
     const received: string[] = []
     const fiber = ctx.use({
       apply(pluginCtx: Context) {
-        pluginCtx.on('bot/message', session => {
-          received.push(`msg:${session.guildId}`)
+        pluginCtx.on('bot/message', (session) => {
+          received.push(`msg:${session.guildId}:${session.userId}`)
         })
-        pluginCtx.on('bot/event', session => {
-          received.push(`evt:${session.type}:${session.guildId}`)
+        pluginCtx.on('bot/event', (session) => {
+          received.push(`evt:${session.type}:${session.guildId ?? 'dm'}:${session.userId}`)
         })
       },
     })
     await fiber
     owners.set(fiber.ctx.fiber, 'scoped-plugin')
-    scopes['scoped-plugin'] = place => place.guildId === '111'
+    scopes['scoped-plugin'] = place =>
+      (place.guildId === undefined || place.guildId === '111')
+      && (place.userId === '1872581107' || place.userId === '3485296518')
 
-    await emitNT(ctx, 'nt/group-nudge', { groupCode: 222, senderUin: 1, receiverUin: 3485296518 })
-    await emitNT(ctx, 'nt/group-nudge', { groupCode: 111, senderUin: 1, receiverUin: 3485296518 })
+    // Wrong guild -> blocked
+    await emitNT(ctx, 'nt/group-nudge', { groupCode: 222, senderUin: 1872581107, receiverUin: 3485296518 })
+    // Allowed guild but blocked user (poker) -> blocked even though receiver is bot
+    await emitNT(ctx, 'nt/group-nudge', { groupCode: 111, senderUin: 999999, receiverUin: 3485296518 })
+    // Allowed guild and allowed poker -> passes
+    await emitNT(ctx, 'nt/group-nudge', { groupCode: 111, senderUin: 1872581107, receiverUin: 3485296518 })
+    // Blocked friend poker -> blocked; allowed friend poker -> passes
+    await emitNT(ctx, 'nt/friend-nudge', { uin: 999999, isSelfSend: false, isSelfReceive: true })
+    await emitNT(ctx, 'nt/friend-nudge', { uin: 1872581107, isSelfSend: false, isSelfReceive: true })
     // Self-sent forward routes to bot/event, not bot/message
     await emitNT(ctx, 'nt/message-created', {
       message: {
@@ -678,14 +882,18 @@ describe('NTQQEventBridge integrated with BotsService', () => {
       },
     })
 
-    expect(received).toEqual(['evt:internal:111', 'evt:message-created:111'])
+    expect(received).toEqual([
+      'evt:internal:111:1872581107',
+      'evt:internal:dm:1872581107',
+      'evt:message-created:111:3485296518',
+    ])
   })
 
   it('forwards bridged forwards, ntqq:xml, and nudges cleanly through SatoriAdapter', async () => {
     await ctx.use(SatoriAdapter, { enable: true, host: '127.0.0.1', port: 0, token: '' })
     const dispatched: Record<string, any>[] = []
     const satori = ctx.satori as unknown as { server: { dispatch: (body: unknown) => void } }
-    vi.spyOn(satori.server, 'dispatch').mockImplementation(body => {
+    vi.spyOn(satori.server, 'dispatch').mockImplementation((body) => {
       dispatched.push(body as Record<string, any>)
     })
 
@@ -707,7 +915,12 @@ describe('NTQQEventBridge integrated with BotsService', () => {
         chatType: 2,
         peerUid: '595858270',
         senderUin: 10001,
-        elements: [{ elementType: 13, structLongMsgElement: { resId: 'xml-1', xmlContent: '<msg><title>卡片</title></msg>' } }],
+        elements: [
+          {
+            elementType: 13,
+            structLongMsgElement: { resId: 'xml-1', xmlContent: '<msg><title>卡片</title></msg>' },
+          },
+        ],
       },
     })
     await emitNT(ctx, 'nt/group-nudge', {
@@ -732,7 +945,7 @@ describe('NTQQEventBridge integrated with BotsService', () => {
       _type: 'ntqq/group-nudge',
       guild: { id: '595858270' },
       operator: { id: '10001' },
-      user: { id: '3485296518' },
+      user: { id: '10001' },
     })
     expect(dispatched[2]._data).toMatchObject({ sub_type: 'poke', user_id: '10001', target_id: '3485296518' })
   })
@@ -752,7 +965,7 @@ describe('NTQQEventBridge integrated with BotsService', () => {
       otherCtx.bots.register(qqBot)
 
       const seen: NeutralEvent[] = []
-      otherCtx.on('bot/session', session => {
+      otherCtx.on('bot/session', (session) => {
         seen.push(session.event)
       })
       await emitNT(otherCtx, 'nt/group-nudge', { groupCode: 123, senderUin: 1, receiverUin: 2 })

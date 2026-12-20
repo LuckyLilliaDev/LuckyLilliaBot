@@ -4,14 +4,15 @@ import type { Context } from 'cordis'
 import type { Bot, Bots, NeutralEvent, NeutralUser } from '@luckylillia-dev/plugin-sdk'
 import { normalizePlatform } from '../common/platform'
 
-const NTQQ_CHAT_TYPE_GROUP = 2
-const NTQQ_AT_TYPE_ALL = 1
-const NTQQ_AT_TYPE_ONE = 2
-const NTQQ_ELEMENT_TYPE_FILE = 3
-const NTQQ_ELEMENT_TYPE_STRUCT_LONG_MSG = 13
-const NTQQ_ELEMENT_TYPE_MULTI_FORWARD = 16
+const CHAT_TYPE_GROUP = 2
+const AT_TYPE_ALL = 1
+const AT_TYPE_ONE = 2
+const ELEMENT_FILE = 3
+const ELEMENT_STRUCT_LONG_MSG = 13
+const ELEMENT_MULTI_FORWARD = 16
 
 const EPOCH_MS_THRESHOLD = 1e12
+const MAX_XML_PAYLOAD_CHARS = 65_536
 const MAX_PREVIEW_LINES = 6
 const MAX_PREVIEW_CHARS = 320
 const MAX_TRACKED_ENTRIES = 512
@@ -21,12 +22,24 @@ const PENDING_SUPPLEMENTAL_TTL_MS = 30_000
 const CROSS_SOURCE_EVENT_DEDUPE_MS = 2_000
 const REPLY_FALLBACK_TIMEOUT_MS = 500
 
+const HTML_ENTITIES: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  '#39': "'",
+  '#44': ',',
+  '#91': '[',
+  '#93': ']',
+}
+const HTML_ENTITY_REGEX = /&(amp|lt|gt|quot|#39|#44|#91|#93);/g
 const XML_MULTIMSG_SERVICE_REGEX = /\bserviceID\s*=\s*["']35["']|\baction\s*=\s*["']viewMultiMsg["']/i
 const XML_RESID_REGEX = /\b(?:m_resid|resid)\s*=\s*["']([^"']+)["']/i
 const XML_FILENAME_REGEX = /\b(?:m_fileName|fileName)\s*=\s*["']([^"']+)["']/i
 const XML_BRIEF_REGEX = /\bbrief\s*=\s*["']([^"']+)["']/i
 const XML_TITLE_TAG_REGEX = /<title\b[^>]*>([^<]+)<\/title>/gi
 const XML_SUMMARY_TAG_REGEX = /<summary\b[^>]*>([^<]+)<\/summary>/i
+const EMPTY_QUOTE_TAG_REGEX = /<quote\b[^>]*\/>|<quote\b[^>]*><\/quote>/
 const HTTP_URL_REGEX = /^https?:\/\//i
 
 // Matches NTQQ's known QQ robot UIN ranges used by the protocol's universal user decoder.
@@ -37,6 +50,13 @@ const ROBOT_UIN_RANGES: readonly [number, number][] = [
   [3889000000, 3889999999],
   [4010000000, 4019999999],
 ]
+
+const MEMBER_ROLE_NAME: Record<number, string> = {
+  4: 'owner',
+  3: 'admin',
+  2: 'member',
+  0: 'member',
+}
 
 export interface NTMultiForwardMsgElement {
   xmlContent?: string
@@ -66,11 +86,7 @@ export interface NTFileElement {
 
 export interface NTRawMessageElement {
   elementType?: number
-  textElement?: {
-    atType?: number
-    atUin?: number | string
-    content?: string
-  }
+  textElement?: { atType?: number; atUin?: number | string; content?: string }
   replyElement?: {
     replyMsgSeq?: number | string
     replyMsgTime?: number
@@ -84,15 +100,9 @@ export interface NTRawMessageElement {
   fileElement?: NTFileElement
   marketFaceElement?: Record<string, unknown>
   faceElement?: Record<string, unknown>
-  arkElement?: {
-    bytesData?: string
-  }
-  markdownElement?: {
-    content?: string
-  }
-  inlineKeyboardElement?: {
-    rows?: unknown[]
-  }
+  arkElement?: { bytesData?: string }
+  markdownElement?: { content?: string }
+  inlineKeyboardElement?: { rows?: unknown[] }
   structLongMsgElement?: NTStructLongMsgElement
   multiForwardMsgElement?: NTMultiForwardMsgElement
 }
@@ -110,13 +120,13 @@ export interface NTRawMessage {
   chatType?: number
   elements?: NTRawMessageElement[]
   peerName?: string
+  memberRole?: number
 }
 
-export interface NTMessageCreatedEvent {
+interface NTMessageCreatedEvent {
   message?: NTRawMessage
 }
-
-export interface NTGroupNudgeEvent {
+interface NTGroupNudgeEvent {
   groupCode: number | string
   senderUin: number | string
   senderUid?: string
@@ -126,8 +136,7 @@ export interface NTGroupNudgeEvent {
   displaySuffix?: string
   displayActionImgUrl?: string
 }
-
-export interface NTFriendNudgeEvent {
+interface NTFriendNudgeEvent {
   uin: number | string
   uid?: string
   isSelfSend?: boolean
@@ -136,24 +145,16 @@ export interface NTFriendNudgeEvent {
   displaySuffix?: string
   displayActionImgUrl?: string
 }
-
-export interface NTFriendAddedEvent {
+interface NTFriendChangeEvent {
   uin: number | string
   uid?: string
 }
-
-export interface NTFriendRemovedEvent {
-  uin: number | string
-  uid?: string
-}
-
-export interface NTGroupDisbandEvent {
+interface NTGroupDisbandEvent {
   groupCode: number | string
   operatorUin?: number | string
   operatorUid?: string
 }
-
-export interface NTGroupAdminChangedEvent {
+interface NTGroupAdminChangedEvent {
   groupCode: number | string
   targetUin: number | string
   targetUid?: string
@@ -161,8 +162,7 @@ export interface NTGroupAdminChangedEvent {
   operatorUid?: string
   isSet: boolean
 }
-
-export interface NTGroupMuteEvent {
+interface NTGroupMuteEvent {
   groupCode: number | string
   memberUin: number | string
   memberUid?: string
@@ -170,15 +170,13 @@ export interface NTGroupMuteEvent {
   operatorUid?: string
   duration: number
 }
-
-export interface NTGroupWholeMuteEvent {
+interface NTGroupWholeMuteEvent {
   groupCode: number | string
   operatorUin?: number | string
   operatorUid?: string
   isMute: boolean
 }
-
-export interface NTGroupEssenceMessageChangedEvent {
+interface NTGroupEssenceChangedEvent {
   groupCode: number | string
   msgId?: string
   msgSeq?: number | string
@@ -189,44 +187,43 @@ export interface NTGroupEssenceMessageChangedEvent {
   operatorUid?: string
   isSet: boolean
 }
-
-export interface NTGroupMemberCardNameChangedEvent {
+interface NTGroupMemberCardChangedEvent {
   groupCode: number | string
   uin: number | string
   uid?: string
   oldCardName?: string
   newCardName?: string
 }
-
-export interface NTGroupMemberSpecialTitleChangedEvent {
+interface NTGroupMemberTitleChangedEvent {
   groupCode: number | string
   uin: number | string
   uid?: string
   newSpecialTitle?: string
 }
-
-export interface NTProfileLikeEvent {
+interface NTProfileLikeEvent {
   uin: number | string
   uid?: string
   nick?: string
   times?: number
 }
-
-export interface NTPinChangedEvent {
+interface NTPinChangedEvent {
   chatType: number
   peerUin?: number | string
   peerUid?: string
   isPinned: boolean
 }
 
-interface PendingSupplemental {
+interface TimedElements {
   elements: h[]
   at: number
 }
 
 type EventBus = {
-  on(event: string, listener: (payload: any) => void | Promise<void>): () => void
+  on(event: string, listener: (payload: any) => void | Promise<void>, options?: { prepend?: boolean }): () => void
 }
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
 
 function cleanString(value: unknown): string {
   if (typeof value === 'string') return value.trim()
@@ -244,13 +241,20 @@ function isRobotUin(uin: string): boolean {
   return Number.isFinite(numeric) && ROBOT_UIN_RANGES.some(([min, max]) => numeric >= min && numeric <= max)
 }
 
-function setBounded<K, V>(map: Map<K, V>, key: K, value: V, maxSize = MAX_TRACKED_ENTRIES): void {
+/** Inserts/refreshes a chronological map entry, opportunistically sweeping expired head entries in amortized O(1). */
+function setTimed<V>(
+  map: Map<string, V>,
+  key: string,
+  value: V,
+  ttlMs: number,
+  now: number,
+  timestampOf: (entry: V) => number,
+): void {
   if (map.has(key)) map.delete(key)
   map.set(key, value)
-  while (map.size > maxSize) {
-    const oldest = map.keys().next().value
-    if (oldest === undefined) break
-    map.delete(oldest)
+  for (const [oldestKey, oldestValue] of map) {
+    if (map.size <= MAX_TRACKED_ENTRIES && now - timestampOf(oldestValue) <= ttlMs) break
+    map.delete(oldestKey)
   }
 }
 
@@ -270,21 +274,38 @@ function consumeRecent(map: Map<string, number>, key: string, ttlMs: number, now
   return true
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
+function deleteByPrefix<V>(map: Map<string, V>, prefix: string, onDelete?: (value: V) => void): void {
+  for (const [key, value] of map) {
+    if (!key.startsWith(prefix)) continue
+    onDelete?.(value)
+    map.delete(key)
+  }
 }
 
-/** Decodes common XML/HTML entities found in QQ MultiMsg XML payloads. */
+function isSupplementalElement(element: NTRawMessageElement | undefined): boolean {
+  if (!element) return false
+  return !!(
+    element.multiForwardMsgElement
+    || element.elementType === ELEMENT_MULTI_FORWARD
+    || element.fileElement
+    || element.elementType === ELEMENT_FILE
+    || element.structLongMsgElement
+    || element.elementType === ELEMENT_STRUCT_LONG_MSG
+  )
+}
+
+function hasSupplementalCandidate(elements: readonly NTRawMessageElement[] | undefined): boolean {
+  if (!Array.isArray(elements) || !elements.length) return false
+  for (let i = 0; i < elements.length; i++) {
+    if (isSupplementalElement(elements[i])) return true
+  }
+  return false
+}
+
+/** Decodes common XML/HTML entities found in QQ MultiMsg XML payloads in a single pass. */
 export function decodeHtmlEntities(input: string): string {
-  return input
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&#44;/g, ',')
-    .replace(/&#91;/g, '[')
-    .replace(/&#93;/g, ']')
+  if (!input.includes('&')) return input
+  return input.replace(HTML_ENTITY_REGEX, (match, key: string) => HTML_ENTITIES[key] ?? match)
 }
 
 /** Encodes an NTQQ message ID using the `${chatType}|${peerUid}|${msgSeq}` format. */
@@ -307,7 +328,7 @@ export function resolveNTQQChannelRouting(data: {
   peerUin?: number | string
   senderUin?: number | string
 }): { guildId?: string; channelId?: string; isDirect: boolean } {
-  if (data.chatType === NTQQ_CHAT_TYPE_GROUP) {
+  if (data.chatType === CHAT_TYPE_GROUP) {
     const groupId = cleanString(data.peerUid) || normalizeUin(data.peerUin)
     return groupId ? { guildId: groupId, channelId: groupId, isDirect: false } : { isDirect: false }
   }
@@ -322,7 +343,8 @@ export function extractMultiForwardXmlPreview(rawXml: string): {
   preview: string
   isMultiMsg: boolean
 } {
-  const trimmed = rawXml.trim()
+  const bounded = rawXml.length > MAX_XML_PAYLOAD_CHARS ? rawXml.slice(0, MAX_XML_PAYLOAD_CHARS) : rawXml
+  const trimmed = bounded.trim()
   if (!trimmed) return { resId: '', fileName: '', preview: '', isMultiMsg: false }
 
   const resId = decodeHtmlEntities(trimmed.match(XML_RESID_REGEX)?.[1] ?? '').trim()
@@ -346,12 +368,7 @@ export function extractMultiForwardXmlPreview(rawXml: string): {
   pushPart(trimmed.match(XML_SUMMARY_TAG_REGEX)?.[1])
   if (!parts.length) pushPart(trimmed.match(XML_BRIEF_REGEX)?.[1])
 
-  return {
-    resId,
-    fileName,
-    preview: parts.join(' | ').slice(0, MAX_PREVIEW_CHARS),
-    isMultiMsg,
-  }
+  return { resId, fileName, preview: parts.join(' | ').slice(0, MAX_PREVIEW_CHARS), isMultiMsg }
 }
 
 function buildForwardElement(multiForward: NTMultiForwardMsgElement | undefined): h | undefined {
@@ -428,17 +445,17 @@ function buildStructLongMsgElement(structLong: NTStructLongMsgElement | undefine
  * (`multiForwardMsgElement`, `fileElement`, `structLongMsgElement`).
  */
 export function extractNTQQSupplementalElements(elements: readonly NTRawMessageElement[] | undefined): h[] {
-  if (!Array.isArray(elements) || !elements.length) return []
+  if (!hasSupplementalCandidate(elements)) return []
   const out: h[] = []
-  for (const element of elements) {
+  for (const element of elements!) {
     if (!element) continue
-    if (element.multiForwardMsgElement || element.elementType === NTQQ_ELEMENT_TYPE_MULTI_FORWARD) {
+    if (element.multiForwardMsgElement || element.elementType === ELEMENT_MULTI_FORWARD) {
       const node = buildForwardElement(element.multiForwardMsgElement)
       if (node) out.push(node)
-    } else if (element.fileElement || element.elementType === NTQQ_ELEMENT_TYPE_FILE) {
+    } else if (element.fileElement || element.elementType === ELEMENT_FILE) {
       const node = buildFileElement(element.fileElement)
       if (node) out.push(node)
-    } else if (element.structLongMsgElement || element.elementType === NTQQ_ELEMENT_TYPE_STRUCT_LONG_MSG) {
+    } else if (element.structLongMsgElement || element.elementType === ELEMENT_STRUCT_LONG_MSG) {
       const node = buildStructLongMsgElement(element.structLongMsgElement)
       if (node) out.push(node)
     }
@@ -446,14 +463,17 @@ export function extractNTQQSupplementalElements(elements: readonly NTRawMessageE
   return out
 }
 
-/** Returns `true` when `elements` contains any non-reply element decoded by `plugin-nt-protocol`. */
+/**
+ * Returns `true` when `elements` contains any non-reply element decoded by `plugin-nt-protocol`.
+ * Mirrors the protocol's `if (atType !== 0) { 1 | 2 } else if (content)` branching faithfully.
+ */
 export function hasNTQQNonReplyDecodableElements(elements: readonly NTRawMessageElement[] | undefined): boolean {
   if (!Array.isArray(elements) || !elements.length) return false
   for (const element of elements) {
     if (!element) continue
     if (element.textElement) {
       const atType = Number(element.textElement.atType ?? 0)
-      if (atType === NTQQ_AT_TYPE_ALL || atType === NTQQ_AT_TYPE_ONE || Boolean(element.textElement.content)) {
+      if (atType === AT_TYPE_ALL || atType === AT_TYPE_ONE || (atType === 0 && !!element.textElement.content)) {
         return true
       }
     }
@@ -464,8 +484,8 @@ export function hasNTQQNonReplyDecodableElements(elements: readonly NTRawMessage
       || element.marketFaceElement
       || element.faceElement
       || element.arkElement
-      || Boolean(element.markdownElement?.content)
-      || Boolean(element.inlineKeyboardElement?.rows?.length)
+      || !!element.markdownElement?.content
+      || !!element.inlineKeyboardElement?.rows?.length
     ) {
       return true
     }
@@ -477,7 +497,7 @@ export function hasNTQQNonReplyDecodableElements(elements: readonly NTRawMessage
 export function hasNTQQDecodableElements(elements: readonly NTRawMessageElement[] | undefined): boolean {
   if (hasNTQQNonReplyDecodableElements(elements)) return true
   if (!Array.isArray(elements) || !elements.length) return false
-  return elements.some(element => Boolean(element?.replyElement))
+  return elements.some(element => !!element?.replyElement)
 }
 
 function hasTopLevelElementKind(nodes: readonly h[], kind: 'forward' | 'file' | 'xml'): boolean {
@@ -515,7 +535,7 @@ export function enrichMessageContent(content: string | undefined, supplemental: 
     if (!hasTopLevelElementKind(existing, kind)) missing.push(element)
   }
   if (!missing.length) return base
-  return base + missing.map(element => element.toString()).join('')
+  return base + missing.join('')
 }
 
 /**
@@ -527,7 +547,7 @@ export function enrichEmptyQuoteElements(
   lookup: (quoteId: string) => readonly h[] | undefined,
 ): string {
   const base = content ?? ''
-  if (!base.includes('<quote')) return base
+  if (!EMPTY_QUOTE_TAG_REGEX.test(base)) return base
   const elements = h.parse(base)
   let changed = false
   const updated = elements.map((element) => {
@@ -539,17 +559,17 @@ export function enrichEmptyQuoteElements(
     changed = true
     return h('quote', element.attrs, [...cached])
   })
-  return changed ? updated.map(element => element.toString()).join('') : base
+  return changed ? updated.join('') : base
 }
 
-function extractExternalEventDedupeKey(bot: Bot, event: NeutralEvent): string | undefined {
-  if (event.type === 'friend-added') {
+/**
+ * Single source of truth for cross-source dedupe keys on non-message NTQQ events.
+ * Used for both bridged events and external dispatches so keys cannot drift.
+ */
+function eventDedupeKey(bot: Bot, event: NeutralEvent): string | undefined {
+  if (event.type === 'friend-added' || event.type === 'friend-deleted') {
     const userId = cleanString(event.user?.id)
-    return userId ? `friend-added|${bot.sid}|${userId}` : undefined
-  }
-  if (event.type === 'friend-deleted') {
-    const userId = cleanString(event.user?.id)
-    return userId ? `friend-deleted|${bot.sid}|${userId}` : undefined
+    return userId ? `${event.type}|${bot.sid}|${userId}` : undefined
   }
   if (event.type !== 'internal') return
 
@@ -560,10 +580,15 @@ function extractExternalEventDedupeKey(bot: Bot, event: NeutralEvent): string | 
     || cleanString(payload?.sub_type).toLowerCase() === 'poke'
   if (isPoke) {
     const senderId = cleanString(
-      payload?.user_id ?? payload?.sender_id ?? payload?.operator_id ?? event.operator?.id ?? event.user?.id,
+      payload?.user_id
+        ?? payload?.sender_id
+        ?? payload?.senderUin
+        ?? payload?.operator_id
+        ?? event.operator?.id
+        ?? event.user?.id,
     )
-    const targetId = cleanString(payload?.target_id ?? payload?.targetId ?? event.user?.id)
-    const groupId = cleanString(payload?.group_id ?? event.guild?.id)
+    const targetId = cleanString(payload?.target_id ?? payload?.targetId ?? payload?.receiverUin ?? event.user?.id)
+    const groupId = cleanString(payload?.group_id ?? payload?.groupCode ?? event.guild?.id)
     const channelId = cleanString(event.channel?.id)
     const directPeer = channelId.startsWith('private:')
       ? channelId.slice('private:'.length)
@@ -579,62 +604,63 @@ function extractExternalEventDedupeKey(bot: Bot, event: NeutralEvent): string | 
     payload?.user_id ?? payload?.targetUin ?? payload?.memberUin ?? payload?.uin ?? event.user?.id,
   )
   const channelId = cleanString(event.channel?.id)
+  const key = (parts: readonly (string | number)[]) => `internal|${bot.sid}|${rawType}|${parts.join('|')}`
+
   switch (rawType) {
     case 'ntqq/group-disband':
-      return groupId ? `internal|${bot.sid}|${rawType}|${groupId}` : undefined
+      return groupId ? key([groupId]) : undefined
     case 'ntqq/group-admin-changed': {
-      const isSet = payload?.isSet !== undefined ? Boolean(payload.isSet) : cleanString(payload?.sub_type) === 'set'
-      return groupId && userId ? `internal|${bot.sid}|${rawType}|${groupId}|${userId}|${isSet ? 1 : 0}` : undefined
+      const isSet = payload?.isSet !== undefined ? !!payload.isSet : cleanString(payload?.sub_type) === 'set'
+      return groupId && userId ? key([groupId, userId, isSet ? 1 : 0]) : undefined
     }
     case 'ntqq/group-mute':
-      return groupId && userId
-        ? `internal|${bot.sid}|${rawType}|${groupId}|${userId}|${Number(payload?.duration ?? 0)}`
-        : undefined
+      return groupId && userId ? key([groupId, userId, Number(payload?.duration ?? 0)]) : undefined
     case 'ntqq/group-whole-mute': {
       const isMute = payload?.isMute !== undefined
-        ? Boolean(payload.isMute)
+        ? !!payload.isMute
         : payload?.is_mute !== undefined
-          ? Boolean(payload.is_mute)
+          ? !!payload.is_mute
           : cleanString(payload?.sub_type) === 'ban'
-      return groupId ? `internal|${bot.sid}|${rawType}|${groupId}|${isMute ? 1 : 0}` : undefined
+      return groupId ? key([groupId, isMute ? 1 : 0]) : undefined
     }
     case 'ntqq/group-essence-message-changed': {
       const msgId = cleanString(payload?.message_id ?? event.message?.id)
-      const isSet = payload?.isSet !== undefined ? Boolean(payload.isSet) : cleanString(payload?.sub_type) === 'add'
-      return groupId && msgId ? `internal|${bot.sid}|${rawType}|${groupId}|${msgId}|${isSet ? 1 : 0}` : undefined
+      const isSet = payload?.isSet !== undefined ? !!payload.isSet : cleanString(payload?.sub_type) === 'add'
+      return groupId && msgId ? key([groupId, msgId, isSet ? 1 : 0]) : undefined
     }
-    case 'ntqq/group-member-card-name-changed': {
-      const card = String(payload?.newCardName ?? payload?.card_new ?? '')
-      return groupId && userId ? `internal|${bot.sid}|${rawType}|${groupId}|${userId}|${card}` : undefined
-    }
-    case 'ntqq/group-member-special-title-changed': {
-      const title = String(payload?.newSpecialTitle ?? payload?.title ?? '')
-      return groupId && userId ? `internal|${bot.sid}|${rawType}|${groupId}|${userId}|${title}` : undefined
-    }
+    case 'ntqq/group-member-card-name-changed':
+      return groupId && userId
+        ? key([groupId, userId, String(payload?.newCardName ?? payload?.card_new ?? '')])
+        : undefined
+    case 'ntqq/group-member-special-title-changed':
+      return groupId && userId
+        ? key([groupId, userId, String(payload?.newSpecialTitle ?? payload?.title ?? '')])
+        : undefined
     case 'ntqq/profile-like':
-      return userId ? `internal|${bot.sid}|${rawType}|${userId}|${Number(payload?.times ?? 1)}` : undefined
+      return userId ? key([userId, Number(payload?.times ?? 1)]) : undefined
     case 'ntqq/pin-changed': {
-      const isPinned = payload?.isPinned !== undefined ? Boolean(payload.isPinned) : Boolean(payload?.is_pinned)
-      return channelId ? `internal|${bot.sid}|${rawType}|${channelId}|${isPinned ? 1 : 0}` : undefined
+      const isPinned = payload?.isPinned !== undefined ? !!payload.isPinned : !!payload?.is_pinned
+      return channelId ? key([channelId, isPinned ? 1 : 0]) : undefined
     }
     default:
-      return undefined
+      return
   }
 }
 
 /**
  * Bridges NTQQ Cordis events and message elements dropped by `@luckylillia-dev/plugin-nt-protocol`'s
  * universal converter onto `BotsService` so every plugin and Satori client receives them without
- * needing per-plugin workarounds. Deduplicates cross-source with any future protocol-side support.
+ * per-plugin workarounds. Deduplicates cross-source with any future protocol-side support.
  */
 export class NTQQEventBridge {
-  private readonly pendingSupplemental = new Map<string, PendingSupplemental>()
-  private readonly recentSupplementalByMsgId = new Map<string, PendingSupplemental>()
+  private readonly pendingSupplemental = new Map<string, TimedElements>()
+  private readonly recentSupplementalByMsgId = new Map<string, TimedElements>()
   private readonly replyFallbackTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly bridgedMessageIds = new Map<string, number>()
   private readonly externalMessageIds = new Map<string, number>()
   private readonly bridgedEventKeys = new Map<string, number>()
   private readonly externalEventKeys = new Map<string, number>()
+  private readonly disposers: (() => void)[] = []
   private sn = 0
   private disposed = false
 
@@ -645,32 +671,49 @@ export class NTQQEventBridge {
   ) {
     const bus = ctx as unknown as EventBus
     const bind = <T>(name: string, handler: (data: T) => void | Promise<void>) => {
-      bus.on(name, async (data: T) => {
-        if (this.disposed || !data) return
-        try {
-          await handler(data)
-        } catch (error) {
-          this.ctx.logger('bots').warn(`NTQQ bridge failed for ${name}:`, error)
-        }
-      })
+      // Prepend so supplemental elements are stashed synchronously before protocol listeners dispatch.
+      this.disposers.push(
+        bus.on(
+          name,
+          (data: T) => {
+            if (this.disposed || !data) return
+            try {
+              const result = handler(data)
+              if (result && typeof result.then === 'function') {
+                return result.catch((error) => {
+                  this.ctx.logger('bots').warn(`NTQQ bridge failed for ${name}:`, error)
+                })
+              }
+            } catch (error) {
+              this.ctx.logger('bots').warn(`NTQQ bridge failed for ${name}:`, error)
+            }
+          },
+          { prepend: true },
+        ),
+      )
     }
+
+    this.disposers.push(
+      bus.on('bot/status', (bot: Bot) => {
+        if (!bot || this.bots.get(bot.sid) === bot) return
+        this.clearBotState(bot.sid)
+      }),
+    )
 
     bind<NTMessageCreatedEvent>('nt/message-created', data => this.onMessageCreated(data))
     bind<NTGroupNudgeEvent>('nt/group-nudge', data => this.onGroupNudge(data))
     bind<NTFriendNudgeEvent>('nt/friend-nudge', data => this.onFriendNudge(data))
-    bind<NTFriendAddedEvent>('nt/friend-added', data => this.onFriendChange(data, 'friend-added'))
-    bind<NTFriendRemovedEvent>('nt/friend-removed', data => this.onFriendChange(data, 'friend-deleted'))
+    bind<NTFriendChangeEvent>('nt/friend-added', data => this.onFriendChange(data, 'friend-added'))
+    bind<NTFriendChangeEvent>('nt/friend-removed', data => this.onFriendChange(data, 'friend-deleted'))
     bind<NTGroupDisbandEvent>('nt/group-disband', data => this.onGroupDisband(data))
     bind<NTGroupAdminChangedEvent>('nt/group-admin-changed', data => this.onGroupAdminChanged(data))
     bind<NTGroupMuteEvent>('nt/group-mute', data => this.onGroupMute(data))
     bind<NTGroupWholeMuteEvent>('nt/group-whole-mute', data => this.onGroupWholeMute(data))
-    bind<NTGroupEssenceMessageChangedEvent>('nt/group-essence-message-changed', data =>
-      this.onGroupEssenceChanged(data),
-    )
-    bind<NTGroupMemberCardNameChangedEvent>('nt/group-member-card-name-changed', data =>
+    bind<NTGroupEssenceChangedEvent>('nt/group-essence-message-changed', data => this.onGroupEssenceChanged(data))
+    bind<NTGroupMemberCardChangedEvent>('nt/group-member-card-name-changed', data =>
       this.onGroupMemberCardChanged(data),
     )
-    bind<NTGroupMemberSpecialTitleChangedEvent>('nt/group-member-special-title-changed', data =>
+    bind<NTGroupMemberTitleChangedEvent>('nt/group-member-special-title-changed', data =>
       this.onGroupMemberTitleChanged(data),
     )
     bind<NTProfileLikeEvent>('nt/profile-like', data => this.onProfileLike(data))
@@ -679,6 +722,8 @@ export class NTQQEventBridge {
 
   dispose(): void {
     this.disposed = true
+    for (const dispose of this.disposers) dispose()
+    this.disposers.length = 0
     for (const timer of this.replyFallbackTimers.values()) clearTimeout(timer)
     this.replyFallbackTimers.clear()
     this.pendingSupplemental.clear()
@@ -689,10 +734,19 @@ export class NTQQEventBridge {
     this.externalEventKeys.clear()
   }
 
+  private clearBotState(sid: string): void {
+    const prefix = `${sid}|`
+    deleteByPrefix(this.replyFallbackTimers, prefix, timer => clearTimeout(timer))
+    deleteByPrefix(this.pendingSupplemental, prefix)
+    deleteByPrefix(this.recentSupplementalByMsgId, prefix)
+    deleteByPrefix(this.bridgedMessageIds, prefix)
+    deleteByPrefix(this.externalMessageIds, prefix)
+  }
+
   /**
    * Runs before every external `ctx.bots.dispatch(bot, event)`:
    * - Deduplicates NTQQ messages/events already bridged from `nt/*`.
-   * - Enriches mixed NTQQ messages with any supplemental elements dropped by `plugin-nt-protocol`.
+   * - Enriches mixed NTQQ messages and empty `<quote/>` tags with supplemental elements.
    */
   beforeDispatch(bot: Bot, event: NeutralEvent): NeutralEvent | undefined {
     if (normalizePlatform(bot.platform) !== 'ntqq') return event
@@ -703,10 +757,9 @@ export class NTQQEventBridge {
       const msgKey = messageId ? `${bot.sid}|${messageId}` : undefined
 
       if (msgKey) {
-        if (consumeRecent(this.bridgedMessageIds, msgKey, MESSAGE_DEDUPE_TTL_MS, now)) {
-          return undefined
-        }
-        setBounded(this.externalMessageIds, msgKey, now)
+        // Message IDs are unique per message; keep suppressing for the full TTL window.
+        if (hasRecent(this.bridgedMessageIds, msgKey, MESSAGE_DEDUPE_TTL_MS, now)) return
+        setTimed(this.externalMessageIds, msgKey, now, MESSAGE_DEDUPE_TTL_MS, now, at => at)
         this.cancelReplyFallback(msgKey)
       }
 
@@ -721,67 +774,83 @@ export class NTQQEventBridge {
         }
       }
 
-      content = enrichEmptyQuoteElements(content, (quoteId) => {
-        const entry = this.recentSupplementalByMsgId.get(`${bot.sid}|${quoteId}`)
-        if (!entry) return undefined
-        if (now - entry.at > QUOTE_CACHE_TTL_MS) {
-          this.recentSupplementalByMsgId.delete(`${bot.sid}|${quoteId}`)
-          return undefined
-        }
-        return entry.elements
-      })
+      if (this.recentSupplementalByMsgId.size > 0) {
+        content = enrichEmptyQuoteElements(content, quoteId => this.lookupRecentSupplemental(bot.sid, quoteId, now))
+      }
 
       if (content === (event.message?.content ?? '')) return event
-      return {
-        ...event,
-        message: {
-          ...event.message,
-          content,
-        },
-      }
+      return { ...event, message: { ...event.message, content } }
     }
 
-    const dedupeKey = extractExternalEventDedupeKey(bot, event)
+    const dedupeKey = eventDedupeKey(bot, event)
     if (!dedupeKey) return event
-    if (consumeRecent(this.bridgedEventKeys, dedupeKey, CROSS_SOURCE_EVENT_DEDUPE_MS, now)) {
-      return undefined
-    }
-    setBounded(this.externalEventKeys, dedupeKey, now)
+    if (consumeRecent(this.bridgedEventKeys, dedupeKey, CROSS_SOURCE_EVENT_DEDUPE_MS, now)) return
+    setTimed(this.externalEventKeys, dedupeKey, now, CROSS_SOURCE_EVENT_DEDUPE_MS, now, at => at)
     return event
   }
 
   private protocolSelfId(): string {
-    const protocol = (this.ctx as unknown as { qqProtocol?: { selfInfo?: { uin?: unknown } } }).qqProtocol
+    const protocol = (this.ctx as unknown as { get(name: string): unknown }).get('qqProtocol') as
+      | { selfInfo?: { uin?: unknown } }
+      | undefined
     return normalizeUin(protocol?.selfInfo?.uin)
   }
 
-  private findBot(preferredSelfIds: readonly (string | undefined)[] = [], excludeSelfId?: string): Bot | undefined {
-    const ntqqBots: Bot[] = []
-    for (const bot of this.bots) {
-      if (normalizePlatform(bot.platform) === 'ntqq') ntqqBots.push(bot)
+  private lookupRecentSupplemental(sid: string, quoteId: string, now: number): readonly h[] | undefined {
+    const key = `${sid}|${quoteId}`
+    const entry = this.recentSupplementalByMsgId.get(key)
+    if (!entry) return
+    if (now - entry.at > QUOTE_CACHE_TTL_MS) {
+      this.recentSupplementalByMsgId.delete(key)
+      return
     }
-    if (!ntqqBots.length) return
-    if (ntqqBots.length === 1) return ntqqBots[0]
-
-    const protocolSelfId = this.protocolSelfId()
-    if (protocolSelfId) {
-      const matched = ntqqBots.find(bot => bot.selfId === protocolSelfId)
-      if (matched) return matched
-    }
-    for (const id of preferredSelfIds) {
-      if (!id) continue
-      const matched = ntqqBots.find(bot => bot.selfId === id)
-      if (matched) return matched
-    }
-    if (excludeSelfId) {
-      const other = ntqqBots.find(bot => bot.selfId !== excludeSelfId)
-      if (other) return other
-    }
-    return ntqqBots[0]
+    return entry.elements
   }
 
-  private loginOf(bot: Bot) {
-    return { sn: 1, user: bot.user ?? { id: bot.selfId }, platform: bot.platform }
+  private getUserApi(): { getUserByUid: (id: string) => Promise<{ nick?: string }> } | undefined {
+    const api = (this.ctx as unknown as { get(name: string): unknown }).get('ntUserApi') as
+      | { getUserByUid?: (id: string) => Promise<{ nick?: string }> }
+      | undefined
+    return typeof api?.getUserByUid === 'function'
+      ? (api as { getUserByUid: (id: string) => Promise<{ nick?: string }> })
+      : undefined
+  }
+
+  private async lookupNickByUid(uid: string | undefined): Promise<string> {
+    if (!uid) return ''
+    const userApi = this.getUserApi()
+    if (!userApi) return ''
+    try {
+      return cleanString((await userApi.getUserByUid(uid))?.nick)
+    } catch {
+      return ''
+    }
+  }
+
+  private findBot(preferredSelfIds: readonly (string | undefined)[] = [], excludeSelfId?: string): Bot | undefined {
+    let first: Bot | undefined
+    let count = 0
+    let protocolMatch: Bot | undefined
+    let preferredMatch: Bot | undefined
+    let preferredRank = Infinity
+    let excludedFallback: Bot | undefined
+    const protocolSelfId = this.protocolSelfId()
+
+    for (const bot of this.bots) {
+      if (normalizePlatform(bot.platform) !== 'ntqq') continue
+      count++
+      if (!first) first = bot
+      if (protocolSelfId && bot.selfId === protocolSelfId) protocolMatch = bot
+      for (let i = 0; i < preferredSelfIds.length && i < preferredRank; i++) {
+        if (preferredSelfIds[i] && bot.selfId === preferredSelfIds[i]) {
+          preferredMatch = bot
+          preferredRank = i
+        }
+      }
+      if (excludeSelfId && !excludedFallback && bot.selfId !== excludeSelfId) excludedFallback = bot
+    }
+    if (count <= 1) return first
+    return protocolMatch ?? preferredMatch ?? excludedFallback ?? first
   }
 
   private baseEvent(bot: Bot, type: NeutralEvent['type'], fields: Partial<NeutralEvent>): NeutralEvent {
@@ -791,16 +860,36 @@ export class NTQQEventBridge {
       self_id: bot.selfId,
       platform: bot.platform,
       timestamp: Date.now(),
-      login: this.loginOf(bot),
+      login: { sn: 1, user: bot.user ?? { id: bot.selfId }, platform: bot.platform },
       ...fields,
     }
   }
 
-  private async emitBridgedEvent(bot: Bot, event: NeutralEvent, dedupeKey: string): Promise<void> {
-    const now = Date.now()
-    if (consumeRecent(this.externalEventKeys, dedupeKey, CROSS_SOURCE_EVENT_DEDUPE_MS, now)) return
-    setBounded(this.bridgedEventKeys, dedupeKey, now)
-    await this.dispatchBridged(bot, event)
+  private emitBridgedEvent(bot: Bot, event: NeutralEvent): Promise<void> | void {
+    const dedupeKey = eventDedupeKey(bot, event)
+    if (dedupeKey) {
+      const now = Date.now()
+      if (consumeRecent(this.externalEventKeys, dedupeKey, CROSS_SOURCE_EVENT_DEDUPE_MS, now)) return
+      setTimed(this.bridgedEventKeys, dedupeKey, now, CROSS_SOURCE_EVENT_DEDUPE_MS, now, at => at)
+    }
+    return this.dispatchBridged(bot, event)
+  }
+
+  private emitGroupNotice(
+    bot: Bot,
+    groupId: string,
+    ntqqType: string,
+    fields: Partial<NeutralEvent>,
+    data: Record<string, unknown>,
+  ): Promise<void> | void {
+    const event = this.baseEvent(bot, 'internal', {
+      guild: { id: groupId },
+      channel: { id: groupId, type: Channel.Type.TEXT },
+      ...fields,
+      _type: `ntqq/${ntqqType}`,
+      _data: data,
+    })
+    return this.emitBridgedEvent(bot, event)
   }
 
   private cancelReplyFallback(msgKey: string): void {
@@ -816,6 +905,8 @@ export class NTQQEventBridge {
     elements: readonly h[],
     routing: { guildId?: string; channelId?: string; isDirect: boolean },
     messageId: string | undefined,
+    resolvedUserNick?: string,
+    resolvedPeerName?: string,
   ): NeutralEvent | undefined {
     const userId = normalizeUin(raw.senderUin)
     if (!userId || !routing.channelId || !elements.length) return
@@ -826,9 +917,10 @@ export class NTQQEventBridge {
       ? (rawMsgTime < EPOCH_MS_THRESHOLD ? rawMsgTime * 1000 : rawMsgTime)
       : now
 
-    const userNick = cleanString(raw.sendNickName)
+    const userNick = cleanString(raw.sendNickName) || cleanString(resolvedUserNick)
     const groupNick = routing.isDirect ? '' : cleanString(raw.sendMemberName)
-    const peerName = cleanString(raw.peerName)
+    const peerName = cleanString(raw.peerName) || cleanString(resolvedPeerName)
+    const roleName = raw.memberRole !== undefined ? MEMBER_ROLE_NAME[raw.memberRole] : undefined
 
     const user: NeutralUser = {
       id: userId,
@@ -850,6 +942,7 @@ export class NTQQEventBridge {
             member: {
               user,
               ...(groupNick ? { nick: groupNick } : {}),
+              ...(roleName ? { roles: [{ id: String(raw.memberRole), name: roleName }] } : {}),
             },
           }
         : {}),
@@ -860,15 +953,38 @@ export class NTQQEventBridge {
       },
       message: {
         ...(messageId ? { id: messageId } : {}),
-        content: elements.map(element => element.toString()).join(''),
+        content: elements.join(''),
         created_at: createdAt,
       },
     })
   }
 
-  private async onMessageCreated(data: NTMessageCreatedEvent): Promise<void> {
+  private async dispatchStandaloneMessage(
+    bot: Bot,
+    raw: NTRawMessage,
+    elements: readonly h[],
+    routing: { guildId?: string; channelId?: string; isDirect: boolean },
+    messageId: string | undefined,
+  ): Promise<void> {
+    let resolvedUserNick = ''
+    let resolvedPeerName = ''
+    if (!cleanString(raw.sendNickName) && raw.senderUid) {
+      resolvedUserNick = await this.lookupNickByUid(raw.senderUid)
+    }
+    if (routing.isDirect && !cleanString(raw.peerName) && raw.peerUid) {
+      resolvedPeerName = raw.peerUid === raw.senderUid && resolvedUserNick
+        ? resolvedUserNick
+        : await this.lookupNickByUid(raw.peerUid)
+    }
+    if (this.disposed || this.bots.get(bot.sid) !== bot) return
+    const event = this.buildMessageEvent(bot, raw, elements, routing, messageId, resolvedUserNick, resolvedPeerName)
+    if (!event) return
+    await this.dispatchBridged(bot, event)
+  }
+
+  private onMessageCreated(data: NTMessageCreatedEvent): Promise<void> | void {
     const raw = data.message
-    if (!raw) return
+    if (!raw || !hasSupplementalCandidate(raw.elements)) return
 
     const supplemental = extractNTQQSupplementalElements(raw.elements)
     if (!supplemental.length) return
@@ -887,21 +1003,34 @@ export class NTQQEventBridge {
     const msgKey = messageId ? `${bot.sid}|${messageId}` : undefined
     const now = Date.now()
     if (msgKey) {
-      setBounded(this.recentSupplementalByMsgId, msgKey, { elements: supplemental, at: now })
+      setTimed(
+        this.recentSupplementalByMsgId,
+        msgKey,
+        { elements: supplemental, at: now },
+        QUOTE_CACHE_TTL_MS,
+        now,
+        entry => entry.at,
+      )
     }
 
     if (hasNTQQDecodableElements(raw.elements)) {
       if (!msgKey || hasRecent(this.externalMessageIds, msgKey, MESSAGE_DEDUPE_TTL_MS, now)) return
-      setBounded(this.pendingSupplemental, msgKey, { elements: supplemental, at: now })
+      setTimed(
+        this.pendingSupplemental,
+        msgKey,
+        { elements: supplemental, at: now },
+        PENDING_SUPPLEMENTAL_TTL_MS,
+        now,
+        entry => entry.at,
+      )
 
-      // A reply element can fail lookup in plugin-nt-protocol, causing it to drop the entire message.
-      // When reply is the only other element, fall back to dispatching the supplemental elements if
-      // the protocol never dispatches within the grace window.
+      // A reply lookup can fail in plugin-nt-protocol, causing it to drop the whole message.
+      // When reply is the only other element, fall back to dispatching after a short grace window.
       if (!hasNTQQNonReplyDecodableElements(raw.elements)) {
         this.cancelReplyFallback(msgKey)
         const timer = setTimeout(() => {
           this.replyFallbackTimers.delete(msgKey)
-          if (this.disposed) return
+          if (this.disposed || this.bots.get(bot.sid) !== bot) return
           const pending = this.pendingSupplemental.get(msgKey)
           if (!pending) return
           this.pendingSupplemental.delete(msgKey)
@@ -914,15 +1043,17 @@ export class NTQQEventBridge {
           }
           const elements = [...pending.elements]
           const reply = raw.elements?.find(element => element?.replyElement)?.replyElement
-          const replyId = reply && raw.chatType === NTQQ_CHAT_TYPE_GROUP
-            ? encodeNTQQMessageId(raw.chatType, raw.peerUid || routing.guildId, reply.replyMsgSeq)
+          const replySeq = Number(reply?.replyMsgSeq ?? 0)
+          const replyId = Number.isFinite(replySeq) && replySeq > 0
+            ? encodeNTQQMessageId(raw.chatType, raw.peerUid || routing.guildId, replySeq)
             : undefined
-          if (replyId) elements.unshift(h('quote', { id: replyId }))
+          if (replyId) {
+            const quoted = this.lookupRecentSupplemental(bot.sid, replyId, current)
+            elements.unshift(h('quote', { id: replyId }, quoted ? [...quoted] : []))
+          }
 
-          const event = this.buildMessageEvent(bot, raw, elements, routing, messageId)
-          if (!event) return
-          setBounded(this.bridgedMessageIds, msgKey, current)
-          void this.dispatchBridged(bot, event).catch(error => {
+          setTimed(this.bridgedMessageIds, msgKey, current, MESSAGE_DEDUPE_TTL_MS, current, at => at)
+          void this.dispatchStandaloneMessage(bot, raw, elements, routing, messageId).catch((error) => {
             this.ctx.logger('bots').warn('NTQQ bridge reply-fallback dispatch failed:', error)
           })
         }, REPLY_FALLBACK_TIMEOUT_MS)
@@ -940,18 +1071,23 @@ export class NTQQEventBridge {
       return
     }
 
+    // Mark bridged synchronously before any optional async lookup so protocol dispatches cannot race.
+    if (msgKey) setTimed(this.bridgedMessageIds, msgKey, now, MESSAGE_DEDUPE_TTL_MS, now, at => at)
+    const needsLookup = !!this.getUserApi()
+      && ((!cleanString(raw.sendNickName) && !!raw.senderUid)
+        || (routing.isDirect && !cleanString(raw.peerName) && !!raw.peerUid))
+    if (needsLookup) return this.dispatchStandaloneMessage(bot, raw, supplemental, routing, messageId)
+
     const event = this.buildMessageEvent(bot, raw, supplemental, routing, messageId)
     if (!event) return
-    if (msgKey) setBounded(this.bridgedMessageIds, msgKey, now)
-    await this.dispatchBridged(bot, event)
+    return this.dispatchBridged(bot, event)
   }
 
-  private async onGroupNudge(data: NTGroupNudgeEvent): Promise<void> {
+  private onGroupNudge(data: NTGroupNudgeEvent): Promise<void> | void {
     const groupId = normalizeUin(data.groupCode)
     const senderId = normalizeUin(data.senderUin)
     const receiverId = normalizeUin(data.receiverUin)
     if (!groupId || !senderId || !receiverId) return
-
     const bot = this.findBot([receiverId, senderId])
     if (!bot) return
 
@@ -959,14 +1095,17 @@ export class NTQQEventBridge {
     const suffix = cleanString(data.displaySuffix)
     const actionImgUrl = cleanString(data.displayActionImgUrl)
 
-    const event = this.baseEvent(bot, 'internal', {
-      guild: { id: groupId },
-      channel: { id: groupId, type: Channel.Type.TEXT },
-      user: { id: receiverId },
-      member: { user: { id: receiverId } },
-      operator: { id: senderId },
-      _type: 'ntqq/group-nudge',
-      _data: {
+    // `user` is the actor (matching reaction-added / interaction/button) so EntryScope.users filters the poker.
+    return this.emitGroupNotice(
+      bot,
+      groupId,
+      'group-nudge',
+      {
+        user: { id: senderId },
+        member: { user: { id: senderId } },
+        operator: { id: senderId },
+      },
+      {
         ...data,
         notice_type: 'notify',
         sub_type: 'poke',
@@ -979,14 +1118,12 @@ export class NTQQEventBridge {
         suffix,
         ...(actionImgUrl ? { action_img_url: actionImgUrl } : {}),
       },
-    })
-    await this.emitBridgedEvent(bot, event, `poke|${bot.sid}|${groupId}|${senderId}|${receiverId}`)
+    )
   }
 
-  private async onFriendNudge(data: NTFriendNudgeEvent): Promise<void> {
+  private onFriendNudge(data: NTFriendNudgeEvent): Promise<void> | void {
     const friendId = normalizeUin(data.uin)
     if (!friendId) return
-
     const bot = this.findBot([], friendId)
     if (!bot) return
 
@@ -998,7 +1135,7 @@ export class NTQQEventBridge {
 
     const event = this.baseEvent(bot, 'internal', {
       channel: { id: `private:${friendId}`, type: Channel.Type.DIRECT },
-      user: { id: targetId },
+      user: { id: senderId },
       operator: { id: senderId },
       _type: 'ntqq/friend-nudge',
       _data: {
@@ -1014,16 +1151,15 @@ export class NTQQEventBridge {
         ...(actionImgUrl ? { action_img_url: actionImgUrl } : {}),
       },
     })
-    await this.emitBridgedEvent(bot, event, `poke|${bot.sid}|direct:${friendId}|${senderId}|${targetId}`)
+    return this.emitBridgedEvent(bot, event)
   }
 
-  private async onFriendChange(
-    data: NTFriendAddedEvent | NTFriendRemovedEvent,
+  private onFriendChange(
+    data: NTFriendChangeEvent,
     type: 'friend-added' | 'friend-deleted',
-  ): Promise<void> {
+  ): Promise<void> | void {
     const userId = normalizeUin(data.uin)
     if (!userId) return
-
     const bot = this.findBot([], userId)
     if (!bot) return
 
@@ -1031,32 +1167,31 @@ export class NTQQEventBridge {
       user: { id: userId },
       channel: { id: `private:${userId}`, type: Channel.Type.DIRECT },
     })
-    await this.emitBridgedEvent(bot, event, `${type}|${bot.sid}|${userId}`)
+    return this.emitBridgedEvent(bot, event)
   }
 
-  private async onGroupDisband(data: NTGroupDisbandEvent): Promise<void> {
+  private onGroupDisband(data: NTGroupDisbandEvent): Promise<void> | void {
     const groupId = normalizeUin(data.groupCode)
     if (!groupId) return
     const bot = this.findBot()
     if (!bot) return
 
     const operatorId = normalizeUin(data.operatorUin)
-    const event = this.baseEvent(bot, 'internal', {
-      guild: { id: groupId },
-      channel: { id: groupId, type: Channel.Type.TEXT },
-      ...(operatorId ? { operator: { id: operatorId } } : {}),
-      _type: 'ntqq/group-disband',
-      _data: {
+    return this.emitGroupNotice(
+      bot,
+      groupId,
+      'group-disband',
+      operatorId ? { operator: { id: operatorId } } : {},
+      {
         ...data,
         notice_type: 'group_dismiss',
         group_id: groupId,
         ...(operatorId ? { user_id: operatorId, operator_id: operatorId } : {}),
       },
-    })
-    await this.emitBridgedEvent(bot, event, `internal|${bot.sid}|ntqq/group-disband|${groupId}`)
+    )
   }
 
-  private async onGroupAdminChanged(data: NTGroupAdminChangedEvent): Promise<void> {
+  private onGroupAdminChanged(data: NTGroupAdminChangedEvent): Promise<void> | void {
     const groupId = normalizeUin(data.groupCode)
     const targetId = normalizeUin(data.targetUin)
     if (!groupId || !targetId) return
@@ -1064,18 +1199,17 @@ export class NTQQEventBridge {
     if (!bot) return
 
     const operatorId = normalizeUin(data.operatorUin)
-    const isSet = Boolean(data.isSet)
-    const event = this.baseEvent(bot, 'internal', {
-      guild: { id: groupId },
-      channel: { id: groupId, type: Channel.Type.TEXT },
-      user: { id: targetId },
-      member: {
+    const isSet = !!data.isSet
+    return this.emitGroupNotice(
+      bot,
+      groupId,
+      'group-admin-changed',
+      {
         user: { id: targetId },
-        roles: [{ id: isSet ? '3' : '2', name: isSet ? 'admin' : 'member' }],
+        member: { user: { id: targetId }, roles: [{ id: isSet ? '3' : '2', name: isSet ? 'admin' : 'member' }] },
+        ...(operatorId ? { operator: { id: operatorId } } : {}),
       },
-      ...(operatorId ? { operator: { id: operatorId } } : {}),
-      _type: 'ntqq/group-admin-changed',
-      _data: {
+      {
         ...data,
         notice_type: 'group_admin',
         sub_type: isSet ? 'set' : 'unset',
@@ -1083,15 +1217,10 @@ export class NTQQEventBridge {
         user_id: targetId,
         ...(operatorId ? { operator_id: operatorId } : {}),
       },
-    })
-    await this.emitBridgedEvent(
-      bot,
-      event,
-      `internal|${bot.sid}|ntqq/group-admin-changed|${groupId}|${targetId}|${isSet ? 1 : 0}`,
     )
   }
 
-  private async onGroupMute(data: NTGroupMuteEvent): Promise<void> {
+  private onGroupMute(data: NTGroupMuteEvent): Promise<void> | void {
     const groupId = normalizeUin(data.groupCode)
     const memberId = normalizeUin(data.memberUin)
     if (!groupId || !memberId) return
@@ -1100,14 +1229,16 @@ export class NTQQEventBridge {
 
     const operatorId = normalizeUin(data.operatorUin)
     const duration = Number(data.duration ?? 0)
-    const event = this.baseEvent(bot, 'internal', {
-      guild: { id: groupId },
-      channel: { id: groupId, type: Channel.Type.TEXT },
-      user: { id: memberId },
-      member: { user: { id: memberId } },
-      ...(operatorId ? { operator: { id: operatorId } } : {}),
-      _type: 'ntqq/group-mute',
-      _data: {
+    return this.emitGroupNotice(
+      bot,
+      groupId,
+      'group-mute',
+      {
+        user: { id: memberId },
+        member: { user: { id: memberId } },
+        ...(operatorId ? { operator: { id: operatorId } } : {}),
+      },
+      {
         ...data,
         notice_type: 'group_ban',
         sub_type: duration > 0 ? 'ban' : 'lift_ban',
@@ -1116,24 +1247,23 @@ export class NTQQEventBridge {
         ...(operatorId ? { operator_id: operatorId } : {}),
         duration,
       },
-    })
-    await this.emitBridgedEvent(bot, event, `internal|${bot.sid}|ntqq/group-mute|${groupId}|${memberId}|${duration}`)
+    )
   }
 
-  private async onGroupWholeMute(data: NTGroupWholeMuteEvent): Promise<void> {
+  private onGroupWholeMute(data: NTGroupWholeMuteEvent): Promise<void> | void {
     const groupId = normalizeUin(data.groupCode)
     if (!groupId) return
     const bot = this.findBot()
     if (!bot) return
 
     const operatorId = normalizeUin(data.operatorUin)
-    const isMute = Boolean(data.isMute)
-    const event = this.baseEvent(bot, 'internal', {
-      guild: { id: groupId },
-      channel: { id: groupId, type: Channel.Type.TEXT },
-      ...(operatorId ? { operator: { id: operatorId } } : {}),
-      _type: 'ntqq/group-whole-mute',
-      _data: {
+    const isMute = !!data.isMute
+    return this.emitGroupNotice(
+      bot,
+      groupId,
+      'group-whole-mute',
+      operatorId ? { operator: { id: operatorId } } : {},
+      {
         ...data,
         notice_type: 'group_ban',
         sub_type: isMute ? 'ban' : 'lift_ban',
@@ -1141,11 +1271,10 @@ export class NTQQEventBridge {
         ...(operatorId ? { operator_id: operatorId } : {}),
         is_mute: isMute,
       },
-    })
-    await this.emitBridgedEvent(bot, event, `internal|${bot.sid}|ntqq/group-whole-mute|${groupId}|${isMute ? 1 : 0}`)
+    )
   }
 
-  private async onGroupEssenceChanged(data: NTGroupEssenceMessageChangedEvent): Promise<void> {
+  private onGroupEssenceChanged(data: NTGroupEssenceChangedEvent): Promise<void> | void {
     const groupId = normalizeUin(data.groupCode)
     if (!groupId) return
     const bot = this.findBot()
@@ -1153,17 +1282,19 @@ export class NTQQEventBridge {
 
     const senderId = normalizeUin(data.senderUin)
     const operatorId = normalizeUin(data.operatorUin)
-    const isSet = Boolean(data.isSet)
-    const messageId = encodeNTQQMessageId(NTQQ_CHAT_TYPE_GROUP, groupId, data.msgSeq)
+    const isSet = !!data.isSet
+    const messageId = encodeNTQQMessageId(CHAT_TYPE_GROUP, groupId, data.msgSeq)
       ?? (cleanString(data.msgId) || undefined)
-    const event = this.baseEvent(bot, 'internal', {
-      guild: { id: groupId },
-      channel: { id: groupId, type: Channel.Type.TEXT },
-      ...(senderId ? { user: { id: senderId } } : {}),
-      ...(operatorId ? { operator: { id: operatorId } } : {}),
-      ...(messageId ? { message: { id: messageId } } : {}),
-      _type: 'ntqq/group-essence-message-changed',
-      _data: {
+    return this.emitGroupNotice(
+      bot,
+      groupId,
+      'group-essence-message-changed',
+      {
+        ...(senderId ? { user: { id: senderId } } : {}),
+        ...(operatorId ? { operator: { id: operatorId } } : {}),
+        ...(messageId ? { message: { id: messageId } } : {}),
+      },
+      {
         ...data,
         notice_type: 'essence',
         sub_type: isSet ? 'add' : 'delete',
@@ -1172,15 +1303,10 @@ export class NTQQEventBridge {
         ...(operatorId ? { operator_id: operatorId } : {}),
         ...(messageId ? { message_id: messageId } : {}),
       },
-    })
-    await this.emitBridgedEvent(
-      bot,
-      event,
-      `internal|${bot.sid}|ntqq/group-essence-message-changed|${groupId}|${messageId ?? ''}|${isSet ? 1 : 0}`,
     )
   }
 
-  private async onGroupMemberCardChanged(data: NTGroupMemberCardNameChangedEvent): Promise<void> {
+  private onGroupMemberCardChanged(data: NTGroupMemberCardChangedEvent): Promise<void> | void {
     const groupId = normalizeUin(data.groupCode)
     const userId = normalizeUin(data.uin)
     if (!groupId || !userId) return
@@ -1189,29 +1315,16 @@ export class NTQQEventBridge {
 
     const oldCard = String(data.oldCardName ?? '')
     const newCard = String(data.newCardName ?? '')
-    const event = this.baseEvent(bot, 'internal', {
-      guild: { id: groupId },
-      channel: { id: groupId, type: Channel.Type.TEXT },
-      user: { id: userId },
-      member: { user: { id: userId }, nick: newCard },
-      _type: 'ntqq/group-member-card-name-changed',
-      _data: {
-        ...data,
-        notice_type: 'group_card',
-        group_id: groupId,
-        user_id: userId,
-        card_old: oldCard,
-        card_new: newCard,
-      },
-    })
-    await this.emitBridgedEvent(
+    return this.emitGroupNotice(
       bot,
-      event,
-      `internal|${bot.sid}|ntqq/group-member-card-name-changed|${groupId}|${userId}|${newCard}`,
+      groupId,
+      'group-member-card-name-changed',
+      { user: { id: userId }, member: { user: { id: userId }, nick: newCard } },
+      { ...data, notice_type: 'group_card', group_id: groupId, user_id: userId, card_old: oldCard, card_new: newCard },
     )
   }
 
-  private async onGroupMemberTitleChanged(data: NTGroupMemberSpecialTitleChangedEvent): Promise<void> {
+  private onGroupMemberTitleChanged(data: NTGroupMemberTitleChangedEvent): Promise<void> | void {
     const groupId = normalizeUin(data.groupCode)
     const userId = normalizeUin(data.uin)
     if (!groupId || !userId) return
@@ -1219,29 +1332,16 @@ export class NTQQEventBridge {
     if (!bot) return
 
     const title = String(data.newSpecialTitle ?? '')
-    const event = this.baseEvent(bot, 'internal', {
-      guild: { id: groupId },
-      channel: { id: groupId, type: Channel.Type.TEXT },
-      user: { id: userId },
-      member: { user: { id: userId } },
-      _type: 'ntqq/group-member-special-title-changed',
-      _data: {
-        ...data,
-        notice_type: 'notify',
-        sub_type: 'title',
-        group_id: groupId,
-        user_id: userId,
-        title,
-      },
-    })
-    await this.emitBridgedEvent(
+    return this.emitGroupNotice(
       bot,
-      event,
-      `internal|${bot.sid}|ntqq/group-member-special-title-changed|${groupId}|${userId}|${title}`,
+      groupId,
+      'group-member-special-title-changed',
+      { user: { id: userId }, member: { user: { id: userId } } },
+      { ...data, notice_type: 'notify', sub_type: 'title', group_id: groupId, user_id: userId, title },
     )
   }
 
-  private async onProfileLike(data: NTProfileLikeEvent): Promise<void> {
+  private onProfileLike(data: NTProfileLikeEvent): Promise<void> | void {
     const userId = normalizeUin(data.uin)
     if (!userId) return
     const bot = this.findBot([], userId)
@@ -1262,32 +1362,22 @@ export class NTQQEventBridge {
         times,
       },
     })
-    await this.emitBridgedEvent(bot, event, `internal|${bot.sid}|ntqq/profile-like|${userId}|${times}`)
+    return this.emitBridgedEvent(bot, event)
   }
 
-  private async onPinChanged(data: NTPinChangedEvent): Promise<void> {
+  private onPinChanged(data: NTPinChangedEvent): Promise<void> | void {
     const routing = resolveNTQQChannelRouting(data)
     if (!routing.channelId) return
     const bot = this.findBot()
     if (!bot) return
 
-    const isPinned = Boolean(data.isPinned)
+    const isPinned = !!data.isPinned
     const event = this.baseEvent(bot, 'internal', {
       ...(routing.guildId ? { guild: { id: routing.guildId } } : {}),
-      channel: {
-        id: routing.channelId,
-        type: routing.isDirect ? Channel.Type.DIRECT : Channel.Type.TEXT,
-      },
+      channel: { id: routing.channelId, type: routing.isDirect ? Channel.Type.DIRECT : Channel.Type.TEXT },
       _type: 'ntqq/pin-changed',
-      _data: {
-        ...data,
-        is_pinned: isPinned,
-      },
+      _data: { ...data, is_pinned: isPinned },
     })
-    await this.emitBridgedEvent(
-      bot,
-      event,
-      `internal|${bot.sid}|ntqq/pin-changed|${routing.channelId}|${isPinned ? 1 : 0}`,
-    )
+    return this.emitBridgedEvent(bot, event)
   }
 }
