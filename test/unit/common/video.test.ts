@@ -13,7 +13,8 @@ vi.mock('node:fs/promises', async original => ({
 
 import { createThumb, defaultVideoThumb, getVideoInfo } from '@/common/utils/video'
 
-const ctx = { logger: { info: vi.fn(), warn: vi.fn() } } as unknown as Context
+const logger = { info: vi.fn(), warn: vi.fn() }
+const ctx = { get: (name: string) => (name === 'std:logger' ? () => logger : undefined) } as unknown as Context
 
 beforeEach(() => {
   vi.useFakeTimers()

@@ -112,7 +112,7 @@ describe('builtin plugins', () => {
     let dropped = false
     client.once('close', () => { dropped = true })
     config = { ...structuredClone(config), log: !config.log }
-    await ctx.parallel('llob/config-updated', config)
+    await ctx[Context.events].emitAsync('llob/config-updated', config)
     await new Promise(resolve => setTimeout(resolve, 100))
     expect(dropped).toBe(false)
     const closed = new Promise<void>(resolve => client.once('close', () => resolve()))

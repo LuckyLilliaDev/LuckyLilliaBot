@@ -7,6 +7,7 @@ import { compareVersions } from 'compare-versions'
 import type { Context } from 'cordis'
 import { Hono, type Context as HonoContext } from 'hono'
 import { fetchThrough } from '../common/utils/http'
+import { loggerOf } from '../common/logger'
 import { version as runningVersion } from '../version'
 import { canRestart, requestRestart } from './hostLifecycle'
 import { currentInstance } from '@/common/instance'
@@ -985,7 +986,7 @@ export function apply(ctx: Context) {
   // Under llbot-manager.js the manager owns core updates for all instances and serves /api/core-update/* directly
   if (isManaged()) return
   const installDir = installDirOf(import.meta.dirname)
-  const log = ctx.logger('core-update')
+  const log = loggerOf(ctx, 'core-update')
   const readMarketSettings = () => {
     const raw = ctx.plugins.entrySettings('builtin:market')?.config as MarketSettings | undefined
     return new MarketSchema(raw ? marketSettings.normalize?.(raw) ?? raw : undefined)

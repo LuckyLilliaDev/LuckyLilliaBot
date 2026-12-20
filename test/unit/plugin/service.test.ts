@@ -1,7 +1,8 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
 import path from 'node:path'
-import { Context, Fiber, type Message, Service } from 'cordis'
+import { Context, Fiber, Service } from 'cordis'
+import LoggerService, { type Message } from '@cordisjs/logger'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Schema from 'schemastery'
 import type { Bot, NeutralEvent } from '@luckylillia-dev/plugin-sdk'
@@ -48,6 +49,7 @@ let service: Fiber | undefined
 
 async function boot(builtins?: BuiltinPlugin[]) {
   ctx = new Context()
+  await ctx.use(LoggerService)
   // A fiber awaited while still pending resolves at once, so let the timers come up first
   await ctx.use(TimerService)
   service = ctx.use(PluginService, { file, roots: [pluginRoot], builtins })
@@ -334,7 +336,7 @@ describe('PluginService', () => {
 describe('PluginService log sources', () => {
   function capture(plugins: PluginService) {
     const records: { message: Message; source: ReturnType<PluginService['logSource']> }[] = []
-    ctx.logger.exporter({
+    ctx.std.logger.exporter({
       export(message) {
         const fiber = message.fiber?.deref()
         records.push({ message, source: fiber ? plugins.logSource(fiber) : undefined })
@@ -349,11 +351,11 @@ describe('PluginService log sources', () => {
       'index.js': `
         export const name = 'runtime-name'
         export async function apply(ctx) {
-          ctx.logger.info('default')
-          ctx.logger('shared-channel').info('explicit')
+          ctx.get('std:logger').info('default')
+          ctx.get('std:logger')('shared-channel').info('explicit')
           await ctx.use({
             name: 'NestedHelper',
-            apply(child) { child.logger.info('nested') },
+            apply(child) { child.get('std:logger').info('nested') },
           })
         }
       `,
@@ -369,7 +371,7 @@ describe('PluginService log sources', () => {
     ])
 
     // An unrelated logger can use the very same namespace without belonging to that package.
-    ctx.logger('shared-channel').info('host')
+    ctx.std.logger('shared-channel').info('host')
     expect(records.at(-1)).toMatchObject({ message: { name: 'shared-channel' }, source: undefined })
   })
 
@@ -381,12 +383,12 @@ describe('PluginService log sources', () => {
       manifest: { title: 'Manifest title' },
       plugin: {
         inject: ['gate'],
-        apply(child: Context) { child.logger('transport').info('builtin') },
+        apply(child: Context) { child.get('std:logger')('transport').info('builtin') },
       },
       standby: {
         name: 'setup-helper',
         inject: ['gate'],
-        apply(child: Context) { child.logger.info('standby') },
+        apply(child: Context) { child.get('std:logger').info('standby') },
       },
     }])
     const records = capture(plugins)
@@ -405,7 +407,7 @@ describe('PluginService log sources', () => {
     writePlugin(pluginRoot, name, {
       'index.js': `
         export function apply(ctx) {
-          const logger = ctx.logger('cleanup-channel')
+          const logger = ctx.get('std:logger')('cleanup-channel')
           logger.info('started')
           ctx.effect(() => () => logger.info('disposed'))
         }

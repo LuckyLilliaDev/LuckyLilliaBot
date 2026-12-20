@@ -29,7 +29,7 @@ npm install -D @luckylillia-dev/plugin-sdk
 import { Context, Schema } from '@luckylillia-dev/plugin-sdk'
 
 export const name = 'hello'
-export const inject = ['std:timer']
+export const inject = ['std:timer', 'std:logger']
 
 export interface Config {
   text: string
@@ -41,7 +41,7 @@ export const Config: Schema<Config> = Schema.object({
 })
 
 export function apply(ctx: Context, config: Config) {
-  ctx.interval(() => ctx.logger('hello').info(config.text), 60_000)
+  ctx.interval(() => ctx.std.logger('hello').info(config.text), 60_000)
 }
 ```
 

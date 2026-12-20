@@ -5,6 +5,7 @@ import type {
 } from '@luckylillia-dev/plugin-sdk'
 import type BotsService from './bots'
 import { normalizePlatform, normalizePlatformId } from '../common/platform'
+import { loggerOf } from '@/common/logger'
 
 /** The command settings (builtin:commands), changed in place: the service and its commands stay. */
 export interface CommandSettings {
@@ -235,7 +236,7 @@ export class CommandService extends Service implements Commands {
   constructor(ctx: Context, private readonly settings: { current: CommandSettings } = { current: DEFAULT_SETTINGS }) {
     super(ctx, 'commands')
     this.home = ctx
-    ctx.reflect.mixin('commands', ['command'])
+    ctx[Context.services].mixin('commands', ['command'])
     ctx.on('bot/message', (session, next) => this.handle(session, next), { prepend: true })
     ctx.on('bot/status', (bot) => {
       if (this.bots.get(bot.sid) !== bot) {
@@ -255,7 +256,7 @@ export class CommandService extends Service implements Commands {
     command.disposeCommand = this.ctx.effect(() => {
       const names = this.names(command)
       const clash = this.commands.find(other => this.names(other).some(name => names.some(mine => same(name, mine))))
-      if (clash) this.home.logger('commands').warn(`指令 ${command.name} 和已有的 ${clash.name} 重名，两个插件都收的消息由先注册的处理`)
+      if (clash) loggerOf(this.home, 'commands').warn(`指令 ${command.name} 和已有的 ${clash.name} 重名，两个插件都收的消息由先注册的处理`)
       this.commands.push(command)
       this.scheduleMenus()
       return () => {
@@ -339,7 +340,7 @@ export class CommandService extends Service implements Commands {
     try {
       result = await command.handler!(argv, ...parsed.args)
     } catch (error) {
-      command.ctx.logger('commands').warn(`指令 ${command.name} 出错:`, error)
+      loggerOf(command.ctx, 'commands').warn(`指令 ${command.name} 出错:`, error)
       this.bots.reportFailure(command.ctx, error)
       await session.send(h.text('执行指令时出错了。'))
       return
@@ -429,7 +430,7 @@ export class CommandService extends Service implements Commands {
     const key = JSON.stringify(menu)
     if (this.menus.get(bot.sid) === key) return
     this.menus.set(bot.sid, key)
-    bot.updateCommands(menu).catch(e => this.home.logger('commands').warn(`同步 ${bot.sid} 的指令菜单失败:`, e))
+    bot.updateCommands(menu).catch(e => loggerOf(this.home, 'commands').warn(`同步 ${bot.sid} 的指令菜单失败:`, e))
   }
 }
 

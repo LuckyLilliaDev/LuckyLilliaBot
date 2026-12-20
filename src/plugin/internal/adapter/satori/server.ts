@@ -1,5 +1,6 @@
 import * as Universal from '@satorijs/protocol'
 import { Context } from 'cordis'
+import { loggerOf } from '@/common/logger'
 import type { Bot, FetchHandler } from '@luckylillia-dev/plugin-sdk'
 import { WebSocket, WebSocketServer } from 'ws'
 import { implemented, InvalidMessageContent, neutralContent, toWire } from './wire'
@@ -70,7 +71,7 @@ export class SatoriServer {
       const result = await method.apply(group, args)
       return c.json(result ?? null)
     } catch (e) {
-      this.ctx.logger.error(e)
+      loggerOf(this.ctx).error(e)
       return c.text((e as Error).message, 500)
     }
   }
@@ -99,7 +100,7 @@ export class SatoriServer {
       port: port,
       hostname: host
     }, () => {
-      this.ctx.logger.info(`Satori server started ${host || '0.0.0.0'}:${port}`)
+      loggerOf(this.ctx).info(`Satori server started ${host || '0.0.0.0'}:${port}`)
     })
   }
 
@@ -119,7 +120,7 @@ export class SatoriServer {
               if (this.config.token && payload.body?.token !== this.config.token) {
                 return ws.close(4004, 'invalid token')
               }
-              this.ctx.logger.info('ws connect', c.req.path)
+              loggerOf(this.ctx).info('ws connect', c.req.path)
               ws.send(JSON.stringify({
                 op: Universal.Opcode.READY,
                 body: {
@@ -168,7 +169,7 @@ export class SatoriServer {
         return c.json(result ?? {})
       } catch (e) {
         if (e instanceof InvalidMessageContent) return c.text(e.message, 400)
-        this.ctx.logger.error(e)
+        loggerOf(this.ctx).error(e)
         return c.text((e as Error).message, 500)
       }
     })
@@ -232,7 +233,7 @@ export class SatoriServer {
           op: Universal.Opcode.EVENT,
           body,
         } satisfies ObjectToSnake<Universal.ServerPayload>))
-        this.ctx.logger.info('WebSocket 事件上报', body.type)
+        loggerOf(this.ctx).info('WebSocket 事件上报', body.type)
       }
     })
   }

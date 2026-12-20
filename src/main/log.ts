@@ -1,9 +1,9 @@
 import path from 'node:path'
-import { Context, Formatter, Logger, Service } from 'cordis'
+import { Context, Service } from 'cordis'
+import { Logger, type Exporter, type Formatter, type Message } from '@cordisjs/logger'
 import { appendFile, stat } from 'node:fs'
 import { LOG_DIR } from '@/common/globalVars'
 import { noop, Time } from 'cosmokit'
-import { Exporter, Message } from 'cordis'
 import { inspect } from 'node:util'
 import type { LogQuery, LogRecord, Logs } from '@luckylillia-dev/plugin-sdk'
 import { getLogLevel } from '@/common/logger'
@@ -86,7 +86,7 @@ export default class Log implements Exporter {
     })
 
     ctx.use(LogsService, this.records)
-    ctx.logger.exporter(this)
+    ctx.get('std:logger')?.exporter(this)
   }
 
   export(message: Message) {
@@ -109,7 +109,7 @@ export default class Log implements Exporter {
       this.records.shift()
     }
 
-    this.ctx.parallel('llob/log', logRecord)
+    this.ctx[Context.events].emitAsync('llob/log', logRecord)
 
     if (!this.exportFile) return
 

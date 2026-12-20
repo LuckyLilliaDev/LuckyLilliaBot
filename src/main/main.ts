@@ -14,7 +14,7 @@ import {
 import Log from './log'
 import { Config as LLBotConfig } from '../common/types'
 import { Context } from 'cordis'
-import type { Exporter } from 'cordis'
+import LoggerService, { type Exporter } from '@cordisjs/logger'
 import { DATA_DIR, LOG_DIR, TEMP_DIR } from '../common/globalVars'
 import { existsSync, mkdirSync } from 'node:fs'
 import { version } from '../version'
@@ -63,6 +63,7 @@ async function onLoad() {
   }
 
   const ctx = new Context()
+  await ctx.use(LoggerService)
   installFFmpegBridge(ctx)
   const stop = installHostLifecycle(() => ctx.fiber.dispose(), error => getLogger('main').error(error))
 
@@ -81,9 +82,9 @@ async function onLoad() {
     formatHex(exporter)
     exporters.push(exporter)
   }
-  bindLoggerFactory((name) => ctx.logger(name))
+  bindLoggerFactory((name) => ctx.std.logger(name))
   const startupFailed = async (error: unknown): Promise<never> => {
-    ctx.logger('main').error(startupPluginError(error))
+    ctx.std.logger('main').error(startupPluginError(error))
     process.exitCode = 1
     try { await stop() } catch (disposeError) { getLogger('main').error(disposeError) }
     // A failed headless startup must terminate even if a dependency leaves an unrelated handle alive.
@@ -98,24 +99,24 @@ async function onLoad() {
     return startupFailed(error)
   }
   // Before the instance is picked: it may create instances (config-storage §9)
-  migrateToInstances(ctx.logger('config'))
+  migrateToInstances(ctx.std.logger('config'))
   let instance: InstanceChoice
   try {
     instance = currentInstance()
     await lockInstance(instance.name)
     // Under the lock, so two processes cannot both rewrite this instance's files
     // First: the migrations after it find the plugins by their new names
-    migrateRenamedPackages(ctx.logger('config'))
-    migrateWebuiToken(ctx.logger('config'), instance.name)
-    liftBuiltinSettings(ctx.logger('config'))
-    renameNativeQQSettings(ctx.logger('config'))
-    migrateExtractedPlugins(ctx.logger('config'))
-    migrateNTQQMessaging(ctx.logger('config'))
+    migrateRenamedPackages(ctx.std.logger('config'))
+    migrateWebuiToken(ctx.std.logger('config'), instance.name)
+    liftBuiltinSettings(ctx.std.logger('config'))
+    renameNativeQQSettings(ctx.std.logger('config'))
+    migrateExtractedPlugins(ctx.std.logger('config'))
+    migrateNTQQMessaging(ctx.std.logger('config'))
   } catch (e) {
-    ctx.logger('main').error((e as Error).message)
+    ctx.std.logger('main').error((e as Error).message)
     process.exit(1)
   }
-  ctx.logger('main').info(`实例 ${instance.name}（${instance.reason}），配置在 ${configPaths.instance()}`)
+  ctx.std.logger('main').info(`实例 ${instance.name}（${instance.reason}），配置在 ${configPaths.instance()}`)
   // PluginService injects std:timer. Cordis settles a PENDING fiber immediately, so make this dependency active
   // before mounting it; startup --plugin actions must wait for its scan and shared-directory registration.
   await ctx.use(TimerService)
@@ -136,18 +137,18 @@ async function onLoad() {
   ctx.use(CoreUpdate)
 
   // The settings are the instance's, fixed at startup: applied now and watched from here on
-  ctx.inject(['config'], (ctx) => {
-    ctx.logger.info(`LLBot ${version}`)
-    ctx.logger.info(redactStartupArgv(process.argv))
+  ctx.inject(['config', 'std:logger'], (ctx) => {
+    ctx.std.logger.info(`LLBot ${version}`)
+    ctx.std.logger.info(redactStartupArgv(process.argv))
     const config = ctx.config.get()
     setConfigLogLevel(config.logLevel)
     applyLogLevel(exporters)
     ctx.on('llob/config-updated', c => { setConfigLogLevel(c.logLevel); applyLogLevel(exporters) })
     ctx.config.listenChange(c => {
-      ctx.parallel('llob/config-updated', c)
+      ctx[Context.events].emitAsync('llob/config-updated', c)
     })
     // The log file switch is only ever applied from this event
-    ctx.parallel('llob/config-updated', config)
+    ctx[Context.events].emitAsync('llob/config-updated', config)
   })
 
   // The launch flags and variables installed plugins declare (llbot.launch) are only known once the plugin service
@@ -155,7 +156,7 @@ async function onLoad() {
   try {
     await plugins
     // What --plugin-config says goes last, so it wins over a plugin's own flag or variable for the same field
-    const warn = (message: string) => ctx.logger('startup-plugins').warn(message)
+    const warn = (message: string) => ctx.std.logger('startup-plugins').warn(message)
     const sources = pluginLaunchSources(ctx)
     const declared = startupLaunchSettings(sources, process.argv, warn)
     // A package --plugin installs now declares its settings only once it is there
@@ -169,10 +170,10 @@ async function onLoad() {
 
   // 只 log 不退出: 一个 orphaned rejection (如 sendMsg 提前 throw 后 echoP 的 timer) 不该拖垮整个进程
   process.on('unhandledRejection', (reason) => {
-    ctx.logger.error('[unhandledRejection]', reason)
+    ctx.std.logger.error('[unhandledRejection]', reason)
   })
   process.on('uncaughtException', (err) => {
-    ctx.logger.error('[uncaughtException]', err)
+    ctx.std.logger.error('[uncaughtException]', err)
   })
 }
 

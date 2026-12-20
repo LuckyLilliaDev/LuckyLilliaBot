@@ -1,4 +1,5 @@
 import { vi } from 'vitest'
+import { Context } from 'cordis'
 import { deepMerge } from '@/common/utils/misc'
 
 export function createMockContext() {
@@ -87,11 +88,15 @@ export function createMockContext() {
     },
     // 模拟 cordis 的 ctx.get: 优先查 services, 回退到 ctx 自身属性 (如 emailNotification)
     get: vi.fn((key: string) => {
+      if (key === 'std:logger') return () => ctx.logger
       const v = services[key]
       return v !== undefined ? v : (ctx as any)[key]
     }),
     on: vi.fn(() => vi.fn()),
-    parallel: vi.fn(() => Promise.resolve()),
+    [Context.events]: {
+      emitAsync: vi.fn(() => Promise.resolve()),
+      bailAsync: vi.fn(() => Promise.resolve()),
+    },
   } as any
 
   return ctx

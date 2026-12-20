@@ -4,7 +4,7 @@ export interface LogRecord {
   timestamp: number
   /** The level: `error`, `warn`, `info` or `debug`. */
   type: string
-  /** The logger's name, the `xxx` of `ctx.logger('xxx')`. */
+  /** The logger's name, the `xxx` of `ctx.std.logger('xxx')`. */
   source: string
   /** The plugin entry that wrote it; absent for the bot's own lines. `name` is the entry's package, or `builtin:<name>`. */
   plugin?: { id: string; name: string; title: string }
@@ -37,7 +37,7 @@ declare module 'cordis' {
     logs: Logs
   }
   interface Events {
-    /** @mode parallel. Each new log line, as it is written. */
+    /** @mode emitAsync. Each new log line, as it is written. */
     'llob/log'(record: LogRecord): void
   }
 }

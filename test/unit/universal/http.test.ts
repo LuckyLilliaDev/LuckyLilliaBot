@@ -108,9 +108,9 @@ describe('std:http', () => {
     expect(aborted.cause).toBe(reason)
   })
 
-  it('passes every request by http/fetch with the settings it goes by, and plain fetch() never', async () => {
+  it('passes every request by std:http fetch events with the settings it goes by, and plain fetch() never', async () => {
     const calls: { url: string; config: Record<string, unknown> }[] = []
-    ctx.on('http/fetch', (url, init, config, next) => {
+    ctx.std.http.on('fetch', (url, init, config, next) => {
       calls.push({ url: url.href, config })
       ;(init.headers as Headers).set('x-hooked', '1')
       return next()

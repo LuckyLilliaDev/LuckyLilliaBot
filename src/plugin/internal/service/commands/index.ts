@@ -12,7 +12,8 @@ export const Config = CommandsSchema
  */
 export function apply(ctx: Context, config: CommandSettings) {
   const settings = { current: config }
-  ctx.on('internal/update', (next: CommandSettings) => {
+  // Applied in place: omitting next() keeps the service and the plugins using it running
+  ctx.fiber.on('update', (next: CommandSettings) => {
     settings.current = next
   })
   ctx.use(CommandService, settings)

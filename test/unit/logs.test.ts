@@ -1,7 +1,8 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { Context, type Fiber, type LoggerType, type Message } from 'cordis'
+import { Context, type Fiber } from 'cordis'
+import LoggerService, { type LoggerType, type Message } from '@cordisjs/logger'
 import TimerService from '@cordisjs/timer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { LogRecord } from '@luckylillia-dev/plugin-sdk'
@@ -144,13 +145,13 @@ describe('ctx.logs on the host', () => {
     writeFileSync(path.join(root, 'reader', 'index.js'), [
       `export const inject = ['logs']`,
       `export function apply(ctx) {`,
-      `  ctx.logger('reader').info('ready')`,
+      `  ctx.get('std:logger')('reader').info('ready')`,
       `  globalThis.__logsTest = ctx.logs.recent({ plugin: 'reader' })`,
       `}`,
     ].join('\n'))
     // As main.ts starts the host, with no builtins at all: no WebUI
     ctx = new Context()
-    for (const p of [Log, TimerService]) {
+    for (const p of [LoggerService, Log, TimerService]) {
       const f = ctx.use(p)
       fibers.push(f)
       await f

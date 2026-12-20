@@ -1,6 +1,7 @@
 import path from 'path'
 import { Config, WebUIConfig } from '@/common/types'
 import { Context, Service } from 'cordis'
+import { loggerOf } from '@/common/logger'
 import { getAvailablePort } from '@/common/utils/port'
 import { authMiddleware } from './auth'
 import { createBotsRoutes, createConfigRoutes, createFileRoutes } from './routes'
@@ -70,7 +71,7 @@ export class WebuiServer extends Service implements WebUIServer {
         || oldConfig.enable != newConfig.webui?.enable
         || oldConfig.port != newConfig.webui?.port
       ) {
-        this.ctx.logger.info('WebUI 配置已更新:', this.config)
+        loggerOf(this.ctx).info('WebUI 配置已更新:', this.config)
         setTimeout(() => this.restart(forcePort), 1000)
       }
     })
@@ -158,10 +159,10 @@ export class WebuiServer extends Service implements WebUIServer {
         if (gateway) {
           // The manager routes this instance's requests here from now on
           process.send?.({ type: 'webui', port: info.port } satisfies InstanceMessage)
-          this.ctx.logger.info(`实例 WebUI 已就绪（内部端口 127.0.0.1:${info.port}，通过管理器的 WebUI 地址访问）`)
+          loggerOf(this.ctx).info(`实例 WebUI 已就绪（内部端口 127.0.0.1:${info.port}，通过管理器的 WebUI 地址访问）`)
         } else {
           const displayHost = host || '0.0.0.0'
-          this.ctx.logger.info(`Webui 服务器已启动 ${displayHost}:${info.port}`)
+          loggerOf(this.ctx).info(`Webui 服务器已启动 ${displayHost}:${info.port}`)
         }
         resolve(info.port)
       })
@@ -174,15 +175,15 @@ export class WebuiServer extends Service implements WebUIServer {
       if (this.server) {
         this.server.close((err) => {
           if (err) {
-            this.ctx.logger.error(`Webui 停止时出错:`, err)
+            loggerOf(this.ctx).error(`Webui 停止时出错:`, err)
           } else {
-            this.ctx.logger.info(`Webui 服务器已停止`)
+            loggerOf(this.ctx).info(`Webui 服务器已停止`)
           }
           this.server = null
           resolve()
         })
       } else {
-        this.ctx.logger.info(`Webui 服务器未运行`)
+        loggerOf(this.ctx).info(`Webui 服务器未运行`)
         resolve()
       }
     })

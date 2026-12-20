@@ -1,5 +1,6 @@
 import h from '@satorijs/element'
 import type { Context } from 'cordis'
+import { loggerOf } from '@/common/logger'
 import { isGuildId, rawGuildId } from './guildIds'
 import type { Stream } from './types'
 
@@ -39,5 +40,5 @@ export function logMessage(
   const kind = guild ? direct ? '频道私信' : '频道' : direct ? '私' : '群'
   const target = guild ? rawGuildId(channelId) : direct ? channelId.slice('private:'.length) : channelId
   const sender = user?.name ? ` ${user.name}(${user.id ?? ''})` : user?.id ? ` ${user.id}` : ''
-  ctx.logger('qq-official').info('[%s-%s] %s%s%s：%s', direction, kind, target, sender, stream ? ' (流式回复)' : '', messageSummary(content))
+  loggerOf(ctx, 'qq-official').info('[%s-%s] %s%s%s：%s', direction, kind, target, sender, stream ? ' (流式回复)' : '', messageSummary(content))
 }

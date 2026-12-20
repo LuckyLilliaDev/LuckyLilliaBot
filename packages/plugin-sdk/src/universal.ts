@@ -253,31 +253,31 @@ declare module 'cordis' {
   }
   interface Events {
     /**
-     * @mode parallel. Every event, before any routing and out of reach of middleware. For transports
+     * @mode emitAsync. Every event, before any routing and out of reach of middleware. For transports
      * and logging, which must see what the middleware chain may swallow.
      */
     'bot/session'(session: Session): void
     /**
-     * @mode waterfall. Messages from others, through every listener in registration order. A
+     * @mode cascade. Messages from others, through every listener in registration order. A
      * listener that does not call next() swallows the message for all listeners after it.
      * The bot's own messages never come here, they go to `bot/event`.
      */
     'bot/message'(session: Session, next: () => Promise<void>): void | Promise<void>
-    /** @mode parallel. Every other event, including the bot's own messages. */
+    /** @mode emitAsync. Every other event, including the bot's own messages. */
     'bot/event'(session: Session): void
     /**
-     * @mode parallel. A bot was registered, unregistered, or changed status.
+     * @mode emitAsync. A bot was registered, unregistered, or changed status.
      * `ctx.bots.get(bot.sid) === bot` tells whether this bot is still registered.
      */
     'bot/status'(bot: Bot): void
     /**
-     * @mode waterfall. Sees what bot.sendMessage is about to send: mutate `content` in place or
+     * @mode cascade. Sees what bot.sendMessage is about to send: mutate `content` in place or
      * transform the result of next(); resolve to [] to cancel. Messages sent by OneBot, Milky or
      * Satori clients do not pass through here.
      */
     'bot/before-send'(bot: Bot, channelId: string, content: h[], next: () => Promise<h[]>): h[] | Promise<h[]>
     /**
-     * @mode serial. After `bot/before-send`, once for each `markdown` / `card` / `face` element and each row of
+     * @mode bailAsync. After `bot/before-send`, once for each `markdown` / `card` / `face` element and each row of
      * buttons the bot cannot send (see Feature): return what to send instead, e.g. the markdown rendered to an
      * image, or nothing to leave it to the built-in fallback. The first listener to return something wins; what it
      * returns goes out as it is.

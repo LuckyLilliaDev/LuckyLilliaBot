@@ -4,6 +4,7 @@ import type { Bot, Bots, NeutralEvent, NeutralResource, SendOptions } from '@luc
 import { applyFallbacks } from './fallback'
 import { hooksOf } from './cordis'
 import { Session } from './session'
+import { loggerOf } from '@/common/logger'
 
 /** Where an event came from or a message goes, as far as a plugin's scope goes. A Session is one. */
 export interface Place {
@@ -75,11 +76,11 @@ class BotsService extends Service implements Bots {
     return ctx.effect(() => {
       if (this.registry.has(bot.sid)) throw new Error(`bot ${bot.sid} is already registered`)
       this.registry.set(bot.sid, bot)
-      ctx.parallel('bot/status', bot).catch(e => ctx.logger('bots').warn(e))
+      ctx[Context.events].emitAsync('bot/status', bot).catch(e => loggerOf(ctx, 'bots').warn(e))
       return () => {
         if (this.registry.get(bot.sid) !== bot) return
         this.registry.delete(bot.sid)
-        return ctx.parallel('bot/status', bot).catch(e => ctx.logger('bots').warn(e))
+        return ctx[Context.events].emitAsync('bot/status', bot).catch(e => loggerOf(ctx, 'bots').warn(e))
       }
     }, `bots.register(${bot.sid})`)
   }
@@ -177,11 +178,11 @@ class BotsService extends Service implements Bots {
 
   private failed(hook: Hook, name: string, error: unknown) {
     const owner = this.ownerOf(hook.ctx)
-    hook.ctx.logger('bots').warn(`${name} listener failed:`, error)
+    loggerOf(hook.ctx, 'bots').warn(`${name} listener failed:`, error)
     if (owner !== undefined) this.state.policy!.failed(owner, error)
   }
 
-  /** cordis' parallel, but a listener that throws is noted against its plugin instead of failing the others. */
+  /** cordis' emitAsync, but a listener that throws is noted against its plugin instead of failing the others. */
   private async fanOut(name: string, place: Place, args: unknown[]) {
     await Promise.all(this.hooks(name, place).map(async (hook) => {
       try {
@@ -193,7 +194,7 @@ class BotsService extends Service implements Bots {
   }
 
   /**
-   * cordis' waterfall over the listeners in scope, message listeners in the host's order. A listener that throws is
+   * cordis' cascade over the listeners in scope, message listeners in the host's order. A listener that throws is
    * noted and passed by: thrown before next(), the rest still get their turn; after, what they did stands.
    */
   private chain<T>(name: string, place: Place, args: unknown[], inner: () => Promise<T>, ranked = true): Promise<T> {

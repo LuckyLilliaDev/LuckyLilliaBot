@@ -1,5 +1,6 @@
 import { Status } from '@satorijs/protocol'
 import { Context } from 'cordis'
+import { loggerOf } from '@/common/logger'
 import { RawData, WebSocket } from 'ws'
 import { CredentialError, QQOfficialApi } from './api'
 import { GatewayPayload, Opcode, ReadyData } from './types'
@@ -64,7 +65,7 @@ export class Gateway {
     private backoff = BACKOFF.map(seconds => seconds * 1000),
     private options: GatewayOptions = {},
   ) {
-    this.logger = ctx.logger('qq-official')
+    this.logger = loggerOf(ctx, 'qq-official')
   }
 
   start() {

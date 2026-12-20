@@ -1,4 +1,5 @@
 import { Context } from 'cordis'
+import { loggerOf } from '@/common/logger'
 
 // All calls moved to api.bot.qq.com on 2026-08-10 (bot.q.qq.com changelog)
 const API_BASE = 'https://api.bot.qq.com'
@@ -55,7 +56,7 @@ export class QQOfficialApi {
 
   constructor(private ctx: Context, readonly options: ApiOptions) {
     this.base = apiBase(options.endpoint, options.sandbox)
-    this.logger = ctx.logger('qq-official')
+    this.logger = loggerOf(ctx, 'qq-official')
   }
 
   accessToken(): Promise<string> {

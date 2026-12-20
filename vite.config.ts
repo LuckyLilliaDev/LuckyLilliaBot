@@ -99,6 +99,8 @@ export default defineConfig({
     alias: {
       'qrcode': path.resolve(import.meta.dirname, 'node_modules/qrcode/lib/server.js'),
     },
+    // Every entry runs in Node: take the `node` export of packages such as @cordisjs/logger-console
+    conditions: ['module', 'node', 'development|production'],
     tsconfigPaths: true
   },
   plugins: [writeVersion()],

@@ -41,11 +41,12 @@
   "license": "GPL-2.0",
   "peerDependencies": {
     "@cordisjs/database": "^4.2.0",
-    "@cordisjs/http": "^2.0.0-rc.1",
-    "@cordisjs/timer": "^2.0.0-rc.1",
+    "@cordisjs/http": "^2.0.0-rc.2",
+    "@cordisjs/logger": "^1.0.0-rc.0",
+    "@cordisjs/timer": "^2.0.0-rc.2",
     "@satorijs/element": "^3.2.0",
     "@satorijs/protocol": "^1.7.0",
-    "cordis": "4.0.0-rc.15",
+    "cordis": "^4.0.0-rc.16",
     "schemastery": "^3.18.0"
   },
   "peerDependenciesMeta": {

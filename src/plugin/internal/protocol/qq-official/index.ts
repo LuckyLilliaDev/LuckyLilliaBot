@@ -1,4 +1,5 @@
 import { Context } from 'cordis'
+import { loggerOf } from '@/common/logger'
 import type { NeutralEvent } from '@luckylillia-dev/plugin-sdk'
 import type { QQOfficialConfig } from '@/common/types'
 import type { SatoriEvent } from '../../../../universal/types'
@@ -24,7 +25,7 @@ export const inject = ['bots', 'std:timer']
  * One QQ open platform bot per AppID, across groups, C2C and guilds.
  */
 export async function apply(ctx: Context, config: QQOfficialConfig) {
-  const logger = ctx.logger('qq-official')
+  const logger = loggerOf(ctx, 'qq-official')
   const stats = new QQOfficialStatsTracker(config)
   let identity: QQOfficialBot | undefined
   mountQQOfficialStatsRoutes(ctx, () => stats.snapshot(identity))

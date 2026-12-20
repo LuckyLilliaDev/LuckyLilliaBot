@@ -5,6 +5,7 @@ import fsPromise from 'node:fs/promises'
 import { TEMP_DIR } from '../globalVars'
 import { randomUUID } from 'node:crypto'
 import { Context } from 'cordis'
+import { loggerOf } from '../logger'
 
 function getSilkAddon() {
   const native = getFFmpegAddon()
@@ -23,17 +24,17 @@ export async function encodeSilk(ctx: Context, filePath: string) {
       try {
         duration = (await native.probe(filePath)).duration
       } catch (error) {
-        ctx.logger.warn('获取语音文件时长失败，默认为 1 秒', filePath, error)
+        loggerOf(ctx).warn('获取语音文件时长失败，默认为 1 秒', filePath, error)
       }
     } else {
-      ctx.logger.warn(`SILK 文件直接发送，时长默认为 1 秒；安装或更新并启用 ${FFMPEG_PLUGIN} 可读取准确时长`)
+      loggerOf(ctx).warn(`SILK 文件直接发送，时长默认为 1 秒；安装或更新并启用 ${FFMPEG_PLUGIN} 可读取准确时长`)
     }
     return { converted: false, path: filePath, duration }
   }
 
   const native = getSilkAddon()
   const output = path.join(TEMP_DIR, randomUUID() + '.silk')
-  ctx.logger.info(`语音文件 ${filePath} 需要转换成 SILK`)
+  loggerOf(ctx).info(`语音文件 ${filePath} 需要转换成 SILK`)
   try {
     await native.transcodeAudio(filePath, output, { format: 'silk' })
     const { duration } = await native.probe(output)
@@ -52,7 +53,7 @@ export async function decodeSilk(ctx: Context, inputFilePath: string, outFormat:
     return output
   } catch (error) {
     await fsPromise.unlink(output).catch(() => {})
-    ctx.logger.error('SILK 原生转换失败：', error)
+    loggerOf(ctx).error('SILK 原生转换失败：', error)
     throw error
   }
 }

@@ -124,8 +124,8 @@ export function apply(ctx: Context, config: ProxySettings) {
   // socks5 proxies there too.
   ctx.std.http.proxy(['socks5', 'socks', 'socks5h'], url => agentOf(url.href))
 
-  ctx.on('http/fetch', (url, init, http, next) => {
-    if (http.proxyAgent !== undefined || isLocal(url)) return next()
+  ctx.std.http.on('fetch', (url, init, httpConfig, next) => {
+    if (httpConfig.proxyAgent !== undefined || isLocal(url)) return next()
     const address = addressOf(config.proxyAgent)
     if (!address) return next()
     ;(init as RequestInit & { dispatcher?: unknown }).dispatcher = agentOf(address)

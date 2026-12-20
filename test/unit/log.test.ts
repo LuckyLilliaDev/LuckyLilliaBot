@@ -1,4 +1,5 @@
-import { Context, type Message } from 'cordis'
+import { Context } from 'cordis'
+import LoggerService, { type Message } from '@cordisjs/logger'
 import { appendFile } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { formatHex, getLogLevel, isDebugEnabled, setConfigLogLevel } from '@/common/logger'
@@ -10,9 +11,10 @@ const { default: Log } = await import('@/main/log')
 let ctx: Context
 let exporter: InstanceType<typeof Log>
 
-beforeEach(() => {
+beforeEach(async () => {
   setConfigLogLevel('info')
   ctx = new Context()
+  await ctx.use(LoggerService)
   exporter = new Log(ctx)
   formatHex(exporter)
   exporter.exportFile = false
@@ -30,7 +32,7 @@ describe('WebUI log records', () => {
     const listener = vi.fn()
     ctx.on('llob/log', listener)
     exporter.exportFile = true
-    await ctx.use({ name: 'protocol-worker', apply(child) { child.logger('qq-official').info('已上线: %s', 'Bot') } })
+    await ctx.use({ name: 'protocol-worker', apply(child) { child.get('std:logger')!('qq-official').info('已上线: %s', 'Bot') } })
     const record = exporter.records.at(-1)!
     expect(record).toMatchObject({ source: 'qq-official', plugin: owner, type: 'info', content: '已上线: Bot' })
     expect(logSource).toHaveBeenCalledWith(expect.objectContaining({ name: 'protocol-worker' }))
@@ -41,14 +43,14 @@ describe('WebUI log records', () => {
   })
 
   it('preserves module names before the plugin service starts and for host loggers', () => {
-    ctx.logger('config').info('ready')
+    ctx.std.logger('config').info('ready')
     expect(exporter.records.at(-1)).toMatchObject({ source: 'config', plugin: undefined, content: 'ready' })
     exporter.export({ sn: 1, ts: 1, name: 'native', type: 'warn', level: 1, args: ['native message'] } as Message)
     expect(exporter.records.at(-1)).toMatchObject({ source: 'native', plugin: undefined, type: 'warn' })
   })
 
   it('filters future logs by each output threshold while retaining previously cached entries', () => {
-    const logger = ctx.logger('sample')
+    const logger = ctx.std.logger('sample')
     for (const [level, expected] of [
       ['info', ['info', 'warn', 'error']],
       ['debug', ['debug', 'info', 'warn', 'error']],
@@ -69,7 +71,7 @@ describe('WebUI log records', () => {
   })
 
   it('prints a Buffer given to %h as hex', () => {
-    ctx.logger('bytes').info('received %h', Buffer.from('00ff10', 'hex'))
+    ctx.std.logger('bytes').info('received %h', Buffer.from('00ff10', 'hex'))
     expect(exporter.records.at(-1)).toMatchObject({ content: 'received 00ff10' })
   })
 

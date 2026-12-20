@@ -1,5 +1,6 @@
 import { getFFmpegAddon } from './ffmpeg'
 import { Context } from 'cordis'
+import { loggerOf } from '../logger'
 import path from 'node:path'
 import { TEMP_DIR } from '../globalVars'
 import { writeFile } from 'node:fs/promises'
@@ -26,7 +27,8 @@ export async function createThumb(
   ctx: Context,
   videoFilePath: string
 ) {
-  ctx.logger.info('开始生成视频缩略图', videoFilePath)
+  const logger = loggerOf(ctx)
+  logger.info('开始生成视频缩略图', videoFilePath)
   let timeout: ReturnType<typeof setTimeout> | undefined
   let thumbnail: Buffer | undefined
   try {
@@ -35,11 +37,11 @@ export async function createThumb(
       new Promise<undefined>(resolve => { timeout = setTimeout(() => resolve(undefined), 5000) }),
     ])
   } catch (error) {
-    ctx.logger.warn('FFmpeg 生成缩略图失败:', error)
+    logger.warn('FFmpeg 生成缩略图失败:', error)
   } finally {
     clearTimeout(timeout)
   }
-  if (!thumbnail) ctx.logger.info('获取视频封面失败，使用默认封面')
+  if (!thumbnail) logger.info('获取视频封面失败，使用默认封面')
   const thumbPath = path.join(TEMP_DIR, randomUUID() + (thumbnail ? '.png' : '.jpg'))
   // The native job only returns bytes; a late completion cannot overwrite the fallback.
   await writeFile(thumbPath, thumbnail ?? defaultVideoThumb)

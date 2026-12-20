@@ -1,5 +1,6 @@
 import path from 'node:path'
 import { fetchThrough } from '@/common/utils/http'
+import { loggerOf } from '@/common/logger'
 import { realpathSync } from 'node:fs'
 import { Context } from 'cordis'
 import { isPlainObject } from '@/common/schema/diff'
@@ -441,7 +442,7 @@ export async function startRequestedPlugins(
   installedLaunch?: (packages: readonly string[]) => StartupPluginConfig[],
 ): Promise<void> {
   if (!names.length && !configs.length) return
-  const logger = ctx.logger('startup-plugins')
+  const logger = loggerOf(ctx, 'startup-plugins')
   const listed = ctx.plugins.list()
   const builtins = listed.filter(entry => entry.builtin).map(entry => entry.name)
   const knownPackages = [

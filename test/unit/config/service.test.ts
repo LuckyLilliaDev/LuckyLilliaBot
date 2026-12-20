@@ -88,7 +88,7 @@ describe('the instance settings file', () => {
     config.patch({ webui: { port: 4100 } })
     // The settings are the instance's: another account logging in changes nothing
     ctx.provide('qqProtocol', { selfInfo: { uin: '777', uid: 'u_777', nick: 'other', online: true } })
-    await ctx.parallel('qq/online')
+    await ctx[Context.events].emitAsync('qq/online')
     expect(config.get(false).webui.port).toBe(4100)
     expect(config.file).toBe(settingsFile)
   })

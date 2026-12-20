@@ -2,6 +2,7 @@ import { realpathSync } from 'node:fs'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { Context } from 'cordis'
+import { loggerOf } from '@/common/logger'
 import { compareVersions } from 'compare-versions'
 import { Context as HonoContext, Hono } from 'hono'
 import { streamSSE } from 'hono/streaming'
@@ -427,7 +428,7 @@ export class Market {
         try {
           await this.ctx.plugins.enable(entry.id, { trust: true })
         } catch (error) {
-          this.ctx.logger('market').warn(`failed to trust restored ${target.name}: ${error instanceof Error ? error.message : String(error)}`)
+          loggerOf(this.ctx, 'market').warn(`failed to trust restored ${target.name}: ${error instanceof Error ? error.message : String(error)}`)
         }
       }
       return
@@ -441,7 +442,7 @@ export class Market {
       }
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
-      this.ctx.logger('market').warn(`failed to enable installed ${target.name}: ${reason}`)
+      loggerOf(this.ctx, 'market').warn(`failed to enable installed ${target.name}: ${reason}`)
       target.enable = { status: 'failed', error: reason }
     }
   }
@@ -624,7 +625,7 @@ export class Market {
       instances = outcome.instances
     }, onProgress)
     if (builtin) {
-      this.ctx.logger('market').info(`updated builtin ${name}@${chosen.version}; restart required`)
+      loggerOf(this.ctx, 'market').info(`updated builtin ${name}@${chosen.version}; restart required`)
       const entries = this.ctx.plugins.list().filter(entry => entry.name === builtin.entryName)
       return {
         ...result, previous, instances, title: entryTitle(entries[0]),
@@ -632,7 +633,7 @@ export class Market {
         reload: { status: 'restart-required', reason: '内置插件更新将在重启 Bot 后生效' },
       }
     }
-    this.ctx.logger('market').info(`installed ${name}@${chosen.version}${previous ? ` (was ${previous})` : ''}`)
+    loggerOf(this.ctx, 'market').info(`installed ${name}@${chosen.version}${previous ? ` (was ${previous})` : ''}`)
     const canonical = currentPackageName(name)
     const entries = this.ctx.plugins.list().filter(status => status.name === canonical)
     const outcome: InstallOutcome = { ...result, previous, instances, title: entryTitle(entries[0]), entries: entries.map(entry => entry.id) }
@@ -651,7 +652,7 @@ export class Market {
       const removed = this.ctx.plugins.list().filter(entry => entry.name === name).map(entry => entry.id)
       const { instances } = await this.ctx.plugins.changePackage({ root: this.installer.root, name, kind: 'uninstall',
         keepConfig: options.keepConfig }, () => this.installer.uninstall(name))
-      this.ctx.logger('market').info(`uninstalled ${name}`)
+      loggerOf(this.ctx, 'market').info(`uninstalled ${name}`)
       return { removed, instances }
     })
   }
@@ -707,7 +708,7 @@ export const Config = MarketSchema
 export function apply(ctx: Context, config: MarketSettings) {
   const first = ctx.plugins.config.roots[0]
   if (!first) {
-    ctx.logger('market').warn('the plugin service has no plugin directory to install into')
+    loggerOf(ctx, 'market').warn('the plugin service has no plugin directory to install into')
     return
   }
   // Scanned packages carry real paths
@@ -720,7 +721,7 @@ export function apply(ctx: Context, config: MarketSettings) {
   const registry = new Registries(registriesOf(config), (url, init) => fetchThrough(ctx.std.http, url, init))
   const market = new Market(ctx, registry, root, new Catalog(registry, config.catalog),
     new GitHubPackages(config.githubMirrors, (url, init) => fetchThrough(ctx.std.http, url, init)))
-  market.cleanup().catch(e => ctx.logger('market').warn(e))
+  market.cleanup().catch(e => loggerOf(ctx, 'market').warn(e))
   ctx.inject(['webuiServer'], (ctx) => {
     ctx.webuiServer.route('/api/market', new Hono().route('/api/market', createMarketRoutes(ctx, market)))
   })
@@ -737,7 +738,7 @@ export function createMarketRoutes(ctx: Context, market: Market): Hono {
       if (e instanceof MarketError) return c.json({ success: false, message }, e.status)
       if (e instanceof ArchiveError) return c.json({ success: false, message }, e.status)
       if (e instanceof RegistryError) return c.json({ success: false, message }, e.status === 404 ? 404 : 502)
-      ctx.logger('market').warn(e)
+      loggerOf(ctx, 'market').warn(e)
       return c.json({ success: false, message }, 500)
     }
   }

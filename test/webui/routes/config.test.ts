@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { Context } from 'cordis'
 import { createTestApp } from '../helpers/testApp'
 import { createMockContext } from '../helpers/mockContext'
 import { createConfigRoutes } from '@/plugin/internal/service/webui/BE/routes/config'
@@ -105,7 +106,7 @@ describe('config routes', () => {
       const res = await post({ log: false })
       expect(res.status).toBe(200)
       expect(ctx.config.patch).toHaveBeenCalledWith({ log: false })
-      expect(ctx.parallel).toHaveBeenCalled()
+      expect(ctx[Context.events].emitAsync).toHaveBeenCalled()
     })
 
     it('hands an adapter section to its plugin entry, merged per key, then switches it on', async () => {

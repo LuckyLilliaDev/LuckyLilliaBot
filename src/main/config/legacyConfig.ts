@@ -2,6 +2,7 @@ import { Context } from 'cordis'
 import { Dict } from 'cosmokit'
 import { LegacyConfig } from '@/common/types'
 import { deepMerge } from '@/common/utils'
+import { loggerOf } from '@/common/logger'
 import { PluginTrustRequiredError } from '@/plugin/host'
 import { ADAPTER_ENTRIES, ADAPTER_KEYS, DEPRECATED_KEYS } from './upgrade'
 
@@ -54,5 +55,5 @@ export async function applyLegacyConfig(ctx: Context, partial: Dict, options: { 
   if (!Object.keys(rest).length) return
   const next = ctx.config.patch(rest)
   // The file is written by now: a listener failing to apply it must not turn the save into an error
-  await ctx.parallel('llob/config-updated', next).catch(e => ctx.logger.warn('applying the settings', e))
+  await ctx[Context.events].emitAsync('llob/config-updated', next).catch(e => loggerOf(ctx).warn('applying the settings', e))
 }

@@ -11,6 +11,7 @@ import { configPaths } from '@/common/configPaths'
 import { DEPRECATED_KEYS, templateConfig, upgradeConfig } from './upgrade'
 import { version } from '@/version'
 import { applyLegacyConfig, legacyConfig } from './legacyConfig'
+import { loggerOf } from '@/common/logger'
 
 declare module 'cordis' {
   interface Context {
@@ -110,7 +111,7 @@ export default class Config extends Service {
 
   constructor(ctx: Context) {
     super(ctx, 'config')
-    this.logger = ctx.logger('config')
+    this.logger = loggerOf(ctx, 'config')
     this.json = new JsonFile<Dict>(configPaths.settings(), { defaultValue: () => ({}) })
   }
 

@@ -1,7 +1,7 @@
 import h from '@satorijs/element'
 import { Opcode, Status } from '@satorijs/protocol'
-import { Context, Logger } from 'cordis'
-import type { Message } from 'cordis'
+import { Context } from 'cordis'
+import LoggerService, { Logger, type Message } from '@cordisjs/logger'
 import TimerService from '@cordisjs/timer'
 import { WebSocket, WebSocketServer } from 'ws'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -95,7 +95,8 @@ afterEach(async () => {
 async function start(config: Partial<QQOfficialConfig> = {}) {
   ctx = new Context()
   logged = []
-  ctx.logger.exporter({ export: message => logged.push(message) })
+  await ctx.use(LoggerService)
+  ctx.std.logger.exporter({ export: message => logged.push(message) })
   await ctx.use(TimerService)
   await ctx.use(BotsService)
   await ctx.use(QQOfficial, { appId: 'APPID', secret: 's', ...config })

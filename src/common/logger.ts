@@ -1,12 +1,25 @@
-import { Logger, type Exporter, type Formatter } from 'cordis'
+import { Logger, type Exporter, type Formatter } from '@cordisjs/logger'
+import type { Context } from 'cordis'
 
-// %h: Buffer -> hex. cordis 只在 level 通过时才调格式化符, 关着 debug 不会算 hex
+// %h: Buffer -> hex. @cordisjs/logger 只在 level 通过时才调格式化符, 关着 debug 不会算 hex
 const hex: Formatter = (value) =>
   Buffer.isBuffer(value) ? value.toString('hex') : value == null ? '' : String(value)
 
-/** cordis 4 looks for custom placeholders in each exporter's own formatters */
+/** @cordisjs/logger looks for custom placeholders in each exporter's own formatters */
 export function formatHex(exporter: Exporter): void {
   exporter.formatters = { ...exporter.formatters, h: hex }
+}
+
+const silent = {
+  error: () => {}, warn: () => {}, info: () => {}, debug: () => {},
+} as unknown as Logger
+
+/**
+ * A named logger from the `std:logger` service. cordis 4 lets components that only emit logs read the service with
+ * `ctx.get()` without injecting it; a context without logging mounted (bare tests, early startup) gets a silent logger.
+ */
+export function loggerOf(ctx: Context, name?: string): Logger {
+  return ctx.get('std:logger')?.(name) ?? silent
 }
 
 const DEBUG_ARGV = process.argv.includes('--debug')

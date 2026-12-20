@@ -5,6 +5,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import os from 'node:os'
 import path from 'node:path'
 import { Context } from 'cordis'
+import LoggerService from '@cordisjs/logger'
 import TimerService from '@cordisjs/timer'
 import PluginService from '../../src/plugin/host/index.ts'
 
@@ -43,7 +44,8 @@ writeFileSync(helloPkg, readFileSync(helloPkg, 'utf8').replace('"luckylillia-plu
 
 const ctx = new Context()
 const logs: string[] = []
-ctx.logger.exporter({ export: message => logs.push(`${message.name}: ${message.args.join(' ')}`) })
+await ctx.use(LoggerService)
+ctx.std.logger.exporter({ export: message => logs.push(`${message.name}: ${message.args.join(' ')}`) })
 await ctx.use(TimerService)
 const service = ctx.use(PluginService, { file: path.join(outside, 'plugins.json'), roots: [pluginRoot] })
 await service

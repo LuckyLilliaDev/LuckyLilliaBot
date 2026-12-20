@@ -1,5 +1,5 @@
 import h from '@satorijs/element'
-import type { Context } from 'cordis'
+import { Context } from 'cordis'
 import type { Bot, Feature } from '@luckylillia-dev/plugin-sdk'
 
 // The elements beyond Satori's that a plugin may send to any bot (packages/plugin-sdk Feature): a bot that does not
@@ -29,7 +29,7 @@ export async function applyFallbacks(ctx: Context, bot: Bot, channelId: string, 
         out.push(element.children.length ? h(element.type, element.attrs, await visit(element.children)) : element)
         continue
       }
-      const custom = plugins ? await ctx.serial('bot/fallback', bot, channelId, element) : undefined
+      const custom = plugins ? await ctx[Context.events].bailAsync('bot/fallback', bot, channelId, element) : undefined
       out.push(...(custom === undefined ? await visit(fallback(element)) : h.normalize(custom as h.Fragment)))
     }
     return out

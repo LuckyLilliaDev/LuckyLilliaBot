@@ -71,13 +71,14 @@ import type { Context } from '@luckylillia-dev/plugin-sdk'
 
 export function watchFile(ctx: Context, filename: string) {
   ctx.effect(() => {
-    const watcher = watch(filename, () => ctx.logger('my-plugin').info('文件已变化'))
+    // 需要 inject 中包含 'std:logger'
+    const watcher = watch(filename, () => ctx.std.logger('my-plugin').info('文件已变化'))
     return () => watcher.close()
   })
 }
 ```
 
-`ctx.interval(task, delay)`、`ctx.timeout(task, delay)`、`ctx.throttle()` 和 `ctx.debounce()` 由 `std:timer` 服务提供，会随插件自动清理；使用时在 `inject` 中声明 `std:timer`。
+`ctx.interval(task, delay)`、`ctx.timeout(task, delay)`、`ctx.throttle()` 和 `ctx.debounce()` 由 `std:timer` 服务提供，会随插件自动清理；使用时在 `inject` 中声明 `std:timer`。日志由 `std:logger` 服务提供：声明该依赖后通过 `ctx.std.logger('插件名')` 创建命名日志器；只输出日志而不想声明依赖时，可用 `ctx.get('std:logger')?.('插件名')` 读取。
 
 **后端不要依赖 `apply` 的返回值做清理。** cordis 会对可构造函数采用构造调用，函数声明形式的 `apply` 返回值不会作为 disposer 执行。普通插件用 `ctx.effect`，`Service` 子类可在 `[Service.init]` 返回清理函数（前端 `WebUIPlugin` 支持直接返回 cleanup）。
 
@@ -172,7 +173,7 @@ export function apply(ctx: Context) {
 | `since` | 只保留该时间戳（毫秒）之后的，不含等于 |
 | `limit` | 最多返回多少条，保留最新的 |
 
-每条记录（`LogRecord`）含 `timestamp`、`type`（级别）、`source`（`ctx.logger()` 的名称）、`plugin`（写这条日志的插件条目 `{ id, name, title }`，宿主自身的日志没有）、`content` 和 `dateTimeStr`。新日志还会触发 `llob/log` 事件，参数结构相同。日志可能含有其他插件或账号的信息，不要原样发到群聊或公开接口。
+每条记录（`LogRecord`）含 `timestamp`、`type`（级别）、`source`（`ctx.std.logger()` 的名称）、`plugin`（写这条日志的插件条目 `{ id, name, title }`，宿主自身的日志没有）、`content` 和 `dateTimeStr`。新日志还会触发 `llob/log` 事件，参数结构相同。日志可能含有其他插件或账号的信息，不要原样发到群聊或公开接口。
 
 ### 可选媒体转换
 

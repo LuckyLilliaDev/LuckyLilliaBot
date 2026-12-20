@@ -1,6 +1,6 @@
 import { Status } from '@satorijs/protocol'
-import { Context, Logger, Service } from 'cordis'
-import type { Message } from 'cordis'
+import { Context, Service } from 'cordis'
+import LoggerService, { Logger, type Message } from '@cordisjs/logger'
 import type { Hono } from 'hono'
 import TimerService from '@cordisjs/timer'
 import { WebSocket, WebSocketServer } from 'ws'
@@ -92,7 +92,8 @@ beforeEach(async () => {
 
   ctx = new Context()
   logged = []
-  ctx.logger.exporter({ export: message => logged.push(message) })
+  await ctx.use(LoggerService)
+  ctx.std.logger.exporter({ export: message => logged.push(message) })
   await ctx.use(TimerService)
   await ctx.use(BotsService)
   await ctx.use(QQOfficial, { appId: 'APPID', secret: 's', sandbox: false, intents: ['GROUP_AND_C2C_EVENT', 'INTERACTION'] })
@@ -147,7 +148,7 @@ describe('QQOfficial', () => {
     expect(initial.lastMessageAt).toBeUndefined()
     expect(Object.keys(initial).sort()).toEqual(['appId', 'avatar', 'configured', 'messageReceived', 'messageSent', 'name', 'sandbox', 'startedAt', 'status'])
     const emitted = vi.fn()
-    ctx.logger.exporter({ levels: { default: 0 }, export: emitted })
+    ctx.std.logger.exporter({ levels: { default: 0 }, export: emitted })
     const sessions: Session[] = []
     ctx.on('bot/message', session => { sessions.push(session) })
     groupAt('M1', ' once')

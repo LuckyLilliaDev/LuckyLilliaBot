@@ -8,7 +8,8 @@ import * as ffmpeg from '@/common/utils/ffmpeg'
 
 const io = vi.hoisted(() => ({ readFile: vi.fn(), writeFile: vi.fn(), rm: vi.fn(), unlink: vi.fn() }))
 vi.mock('node:fs/promises', () => ({ ...io, default: io }))
-const ctx = { logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } } as unknown as Context
+const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
+const ctx = { get: (name: string) => (name === 'std:logger' ? () => logger : undefined) } as unknown as Context
 const api = { request: vi.fn() } as unknown as QQOfficialApi
 const silk = Buffer.concat([Buffer.from([2]), Buffer.from('#!SILK_V3\nvoice')])
 const wav = Buffer.from('RIFF0000WAVE')

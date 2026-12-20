@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import { Context } from 'cordis'
+import { loggerOf } from '@/common/logger'
 import type { QQOfficialConfig, QQOfficialMenuItem, QQOfficialPanelItem } from '@/common/types'
 import { ApiError } from './api'
 import type { GroupInternal } from './internal'
@@ -127,7 +128,7 @@ export class MenuManager {
   private logger
 
   constructor(private ctx: Context, private internal: GroupInternal, private config: MenuConfig, private wait = PANEL_WRITE_INTERVAL) {
-    this.logger = ctx.logger('qq-official')
+    this.logger = loggerOf(ctx, 'qq-official')
   }
 
   dispose() {

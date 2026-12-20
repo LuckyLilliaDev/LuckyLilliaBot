@@ -165,4 +165,4 @@ export function apply(ctx: Context) {
 
 `proxyAgent: ''` 表示直连，传入 HTTP(S) 或 SOCKS5 地址可覆盖默认代理（单次配置或 `extend()`）；`noProxy` 可列出绕过代理的主机（如 `localhost`、`.example.com`、`127.0.0.1:8080`、`*`）。停用内置「代理」插件时，未指定 `proxyAgent` 的请求全部直连；原生自行联网的客户端如需要代理，请读取插件自己的代理配置。
 
-需要按请求调整原始请求或响应时，监听 `http/fetch` 事件（waterfall，可修改 `init`、`config` 后调用 `next()`）；全局 `fetch()` 不经过该事件。
+需要按请求调整原始请求或响应时，监听 `std:http` 服务的 `fetch` 事件：`ctx.std.http.on('fetch', (url, init, config, next) => ...)`（cascade，可修改 `init` 和请求级 `config` 后调用 `next()`）；全局 `fetch()` 不经过该事件。

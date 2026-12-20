@@ -22,6 +22,7 @@ import {
 import { watchPluginRoots } from './watcher'
 import { SharedPackages, type SharedPackageChange, type SharedPackageResult } from './shared-packages'
 import { hooksOf } from '../../universal/cordis'
+import { loggerOf } from '../../common/logger'
 import { removeScannedPackage, scannedPackagePath } from './package-location'
 import { PluginDataDirs } from './storage'
 import { maskSecrets, restoreSecrets, secretPaths } from './secrets'
@@ -272,6 +273,7 @@ const SCAN_LOCK = '#scan'
 
 const FIBER_STATES: Record<FiberState, PluginState> = {
   [FiberState.PENDING]: 'pending',
+  [FiberState.VALIDATING]: 'loading',
   [FiberState.LOADING]: 'loading',
   [FiberState.ACTIVE]: 'active',
   [FiberState.FAILED]: 'failed',
@@ -329,7 +331,7 @@ class PluginService extends Service {
       roots: config.roots, instance: path.basename(path.dirname(path.resolve(config.file))),
       prepare: change => this.prepareSharedChange(change),
       finish: (change, applied) => this.finishSharedChange(change, applied),
-      warn: error => this.home.logger.warn(errorText(error)),
+      warn: error => loggerOf(this.home).warn(errorText(error)),
     })
   }
 
@@ -356,30 +358,30 @@ class PluginService extends Service {
         this.resolverInstalled = true
         disposers.push(uninstall)
       } else {
-        this.ctx.logger.warn('module.registerHooks needs Node >= 22.15: plugins resolve shared packages by directory and cannot be hot reloaded')
+        loggerOf(this.ctx).warn('module.registerHooks needs Node >= 22.15: plugins resolve shared packages by directory and cannot be hot reloaded')
       }
     }
     const { data, error } = await this.store.load()
     // On a parse error keep the broken file in place (don't let the reconcile-save below overwrite the
     // user's edit) and retry it next boot; run with reconciled builtins in memory so the bot still starts.
-    if (error) this.ctx.logger.error(`invalid plugins.json, keeping the file and starting from defaults: ${error}`)
+    if (error) loggerOf(this.ctx).error(`invalid plugins.json, keeping the file and starting from defaults: ${error}`)
     this.data = data
     for (const entry of data.entries) this.runtimes.set(entry.id, { entry, reloadCount: 0 })
     // What already ran before trust was asked for keeps running without asking
     const trustSet = !data.trusted
     if (trustSet) data.trusted = [...new Set(data.entries.filter(entry => !entry.disabled && !this.builtins.has(entry.name)).map(entry => entry.name))]
-    await this.builtinPackages.restore(this.sdkVersion).catch(error => this.ctx.logger.warn(errorText(error)))
+    await this.builtinPackages.restore(this.sdkVersion).catch(error => loggerOf(this.ctx).warn(errorText(error)))
     await this.builtinPackages.load(this.builtins, value => {
       const plugin = value as Component
       return !!plugin && (typeof plugin === 'function' || typeof plugin.apply === 'function') && !bundlesOwnCordis(plugin)
     })
     for (const pkg of this.builtinPackages.list()) {
-      if (pkg.error) this.ctx.logger.warn(`${pkg.name}: using bundled version; ${pkg.error}`)
+      if (pkg.error) loggerOf(this.ctx).warn(`${pkg.name}: using bundled version; ${pkg.error}`)
     }
     const reconciled = this.reconcileBuiltins()
     if ((reconciled || trustSet) && !error) await this.save()
 
-    this.ctx.on('internal/status', (fiber, old) => this.onFiberStatus(fiber, old))
+    this.ctx[Context.components].on('status', (fiber, old) => this.onFiberStatus(fiber, old))
     const policy: ListenerPolicy = {
       owner: ctx => this.entryOfFiber(ctx.fiber),
       accepts: (id, place) => acceptsScope(this.runtimes.get(id)?.entry.scope, place),
@@ -397,7 +399,7 @@ class PluginService extends Service {
     }
     const dirs = this.dataDirs
     if (dirs) {
-      this.home.reflect.accessor('storage', {
+      this.home[Context.services].accessor('storage', {
         get() {
           // Reached from a service method another plugin called, `this` is the caller's context and the
           // service's own sits under symbols.shadow: the files belong to whoever defined the code
@@ -411,7 +413,7 @@ class PluginService extends Service {
     await this.scan()
     for (const rt of this.runtimes.values()) {
       if (this.isDisabled(rt)) continue
-      this.lock(rt.entry.name, () => this.start(rt)).catch(e => this.ctx.logger.error(e))
+      this.lock(rt.entry.name, () => this.start(rt)).catch(e => loggerOf(this.ctx).error(e))
     }
     if (this.config.hmr || this.data.hmr) disposers.push(this.watch())
     return () => disposers.forEach(dispose => dispose())
@@ -556,7 +558,7 @@ class PluginService extends Service {
     // The copy under the old name goes once the new one is in; the instance that installed removes it
     if (applied && renamedCopy?.location && renamedCopy.previousName && change.initiator === this.shared.id) {
       await removeScannedPackage(renamedCopy.location, renamedCopy.root, renamedCopy.previousName)
-        .catch(error => this.home.logger.warn(`${change.name}: 未能删除旧包名 ${renamedCopy.previousName} 的安装目录：${errorText(error)}`))
+        .catch(error => loggerOf(this.home).warn(`${change.name}: 未能删除旧包名 ${renamedCopy.previousName} 的安装目录：${errorText(error)}`))
     }
     this.sharedFinishing.add(change.id)
     this.sharedChanges.delete(change.name)
@@ -593,7 +595,7 @@ class PluginService extends Service {
         rt.error = `共享插件更新后未能加载：${reason}`
         this.changed(rt.entry.id)
       }
-      this.home.logger.warn(`${change.name}: ${reason}`)
+      loggerOf(this.home).warn(`${change.name}: ${reason}`)
       return { status: 'failed', reason, entries: entries() }
     } finally {
       this.sharedFinishing.delete(change.id)
@@ -802,7 +804,7 @@ class PluginService extends Service {
       if (fiber) {
         rt.error = undefined
         // A failing apply() is reported through the fiber state, not thrown here
-        await Promise.resolve(fiber.update(rt.entry.config, true)).catch(() => {})
+        await fiber.update(rt.entry.config).catch(() => {})
         await fiber.then(() => {}, () => {})
       }
       return this.status(rt)
@@ -829,7 +831,7 @@ class PluginService extends Service {
       const fiber = rt.fiber
       if (fiber) {
         rt.error = undefined
-        await Promise.resolve(fiber.update(rt.entry.config, true)).catch(() => {})
+        await fiber.update(rt.entry.config).catch(() => {})
         await fiber.then(() => {}, () => {})
       }
       return this.status(rt)
@@ -1074,7 +1076,7 @@ class PluginService extends Service {
       const [first, ...extra] = this.entriesOf(builtin.name)
       // Builtins provide named services, so a second instance would fight the first over them
       for (const rt of extra) {
-        this.ctx.logger.warn(`dropped duplicate entry ${rt.entry.id} of ${builtin.name}`)
+        loggerOf(this.ctx).warn(`dropped duplicate entry ${rt.entry.id} of ${builtin.name}`)
         this.runtimes.delete(rt.entry.id)
         this.data.entries = this.data.entries.filter(entry => entry !== rt.entry)
         changed = true
@@ -1109,7 +1111,7 @@ class PluginService extends Service {
 
   private async rescan() {
     const { packages, errors } = await scanPluginRoots(this.config.roots)
-    for (const { path: dir, error } of errors) this.ctx.logger.warn(`skipped ${dir}: ${error}`)
+    for (const { path: dir, error } of errors) loggerOf(this.ctx).warn(`skipped ${dir}: ${error}`)
     const next = new Map<string, PluginPackage>()
     for (const pkg of packages) {
       // Reserved identities are never ordinary trusted packages or extra plugin entries. Approved snapshots
@@ -1119,16 +1121,16 @@ class PluginService extends Service {
       if (existing) {
         // Installed under its new name, a renamed package replaces the copy still there under its old name
         if (existing.previousName && !pkg.previousName) {
-          this.ctx.logger.warn(`${pkg.name}: using ${pkg.root}; the copy under its old name ${existing.previousName} at ${existing.root} is no longer used`)
+          loggerOf(this.ctx).warn(`${pkg.name}: using ${pkg.root}; the copy under its old name ${existing.previousName} at ${existing.root} is no longer used`)
         } else if (pkg.previousName && !existing.previousName) {
-          this.ctx.logger.warn(`${pkg.name}: using ${existing.root}; the copy under its old name ${pkg.previousName} at ${pkg.root} is no longer used`)
+          loggerOf(this.ctx).warn(`${pkg.name}: using ${existing.root}; the copy under its old name ${pkg.previousName} at ${pkg.root} is no longer used`)
           continue
         } else {
-          this.ctx.logger.warn(`duplicate plugin ${pkg.name} at ${pkg.root}, keeping ${existing.root}`)
+          loggerOf(this.ctx).warn(`duplicate plugin ${pkg.name} at ${pkg.root}, keeping ${existing.root}`)
           continue
         }
       }
-      for (const warning of pkg.warnings) this.ctx.logger.warn(`${pkg.name}: ${warning}`)
+      for (const warning of pkg.warnings) loggerOf(this.ctx).warn(`${pkg.name}: ${warning}`)
       next.set(pkg.name, pkg)
     }
     const added = [...next.keys()].filter(name => !this.packages.has(name))
@@ -1275,7 +1277,7 @@ class PluginService extends Service {
       this.observeBuiltinFailure(fiber)
     } catch (error) {
       if (!this.builtinPackages.package(builtin.name)) throw error
-      this.lock(builtin.name, () => this.restoreBuiltin(builtin, errorText(error))).catch(error => this.ctx.logger.warn(errorText(error)))
+      this.lock(builtin.name, () => this.restoreBuiltin(builtin, errorText(error))).catch(error => loggerOf(this.ctx).warn(errorText(error)))
     }
   }
 
@@ -1292,7 +1294,7 @@ class PluginService extends Service {
         if (!builtin || !isCurrent() || !this.builtinPackages.package(name)) return
         fiber.then(() => {}, error => this.lock(name, async () => {
           if (isCurrent()) await this.restoreBuiltin(builtin, errorText(error))
-        })).catch(error => this.ctx.logger.warn(errorText(error)))
+        })).catch(error => loggerOf(this.ctx).warn(errorText(error)))
         return
       }
       if (current.parent.fiber === current) return
@@ -1319,7 +1321,7 @@ class PluginService extends Service {
     }
     this.changed()
     // Consumers of the rejected update must not keep running against a now-older package version.
-    this.reconcilePackageDependencies().catch(error => this.ctx.logger.warn(errorText(error)))
+    this.reconcilePackageDependencies().catch(error => loggerOf(this.ctx).warn(errorText(error)))
   }
 
   private async stop(rt: Runtime) {
@@ -1501,7 +1503,7 @@ class PluginService extends Service {
   private implOf(name: string): Impl | undefined {
     const key = this.ctx[Context.isolate][name]
     if (!key) return
-    const impl = this.ctx.reflect.store[key]
+    const impl = this.ctx[Context.services].store[key]
     return impl?.ctx.fiber.isReady ? impl : undefined
   }
 
@@ -1614,7 +1616,7 @@ class PluginService extends Service {
       if (!rt.packageBlocked) return
       rt.packageBlocked = false
       await this.start(rt)
-    }).catch(error => this.ctx.logger.error(error))
+    }).catch(error => loggerOf(this.ctx).error(error))
   }
 
   private watch(): () => void {
@@ -1625,10 +1627,10 @@ class PluginService extends Service {
         pending.get(dir)?.()
         pending.set(dir, this.ctx.timeout(() => {
           pending.delete(dir)
-          this.onPackageChanged(dir).catch(e => this.ctx.logger.warn(errorText(e)))
+          this.onPackageChanged(dir).catch(e => loggerOf(this.ctx).warn(errorText(e)))
         }, 300))
       },
-      error => this.ctx.logger.warn('plugin watcher:', error),
+      error => loggerOf(this.ctx).warn('plugin watcher:', error),
     )
     return () => {
       stop()
@@ -1647,7 +1649,7 @@ class PluginService extends Service {
       this.modules.delete(pkg.name)
       return
     }
-    this.ctx.logger.info(`${pkg.name} changed, reloading`)
+    loggerOf(this.ctx).info(`${pkg.name} changed, reloading`)
     try {
       await this.lock(pkg.name, () => this.reloadPackage(pkg.name))
       await this.reloadImportConsumers(pkg.name)

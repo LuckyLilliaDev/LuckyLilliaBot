@@ -56,9 +56,10 @@ export interface TestCommandSettings {
 
 export interface TestApp {
   /**
-   * Load the plugin under test here: `bots`, `commands`, `std:http`, timers and `tools` are in place, `ctx.storage` is
-   * a temporary directory. `std:http` goes out directly unless a test hooks `http/fetch`. A tool is run by calling its
-   * `execute()`: `ctx.tools.get(name)!.execute(args, { session: { chat: 'test:bot/channel' }, signal })`.
+   * Load the plugin under test here: `bots`, `commands`, `std:http`, `std:logger`, timers and `tools` are in place,
+   * `ctx.storage` is a temporary directory. `std:http` goes out directly unless a test hooks
+   * `ctx.std.http.on('fetch', ...)`. A tool is run by calling its `execute()`:
+   * `ctx.tools.get(name)!.execute(args, { session: { chat: 'test:bot/channel' }, signal })`.
    */
   readonly ctx: Context
   /** The command settings; change them in place. */

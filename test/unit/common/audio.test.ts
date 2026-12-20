@@ -8,7 +8,8 @@ const mocks = vi.hoisted(() => ({ readFile: vi.fn(), unlink: vi.fn() }))
 vi.mock('node:fs/promises', () => ({ default: mocks, ...mocks }))
 import { decodeSilk, encodeSilk } from '@/common/utils/audio'
 
-const ctx = { logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } } as unknown as Context
+const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
+const ctx = { get: (name: string) => (name === 'std:logger' ? () => logger : undefined) } as unknown as Context
 const native = {
   silkVersion: vi.fn(() => '1.0.9.6'),
   probe: vi.fn(), transcodeAudio: vi.fn(),
@@ -47,7 +48,7 @@ describe('native SILK and optional-plugin fallback', () => {
     vi.mocked(ffmpeg.tryGetFFmpegAddon).mockReturnValue(undefined)
     mocks.readFile.mockResolvedValue(Buffer.from('#!SILK_V3\npacket'))
     expect(await encodeSilk(ctx, 'original.silk')).toEqual({ converted: false, path: 'original.silk', duration: 1 })
-    expect(ctx.logger.warn).toHaveBeenCalledWith(expect.stringContaining(ffmpeg.FFMPEG_PLUGIN))
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining(ffmpeg.FFMPEG_PLUGIN))
     expect(ffmpeg.getFFmpegAddon).not.toHaveBeenCalled()
   })
 

@@ -13,6 +13,7 @@ import { CommandService, DEFAULT_SETTINGS, type CommandSettings } from './comman
 import { unload } from './cordis'
 import TimerService from '@cordisjs/timer'
 import Http from '@cordisjs/http'
+import LoggerService from '@cordisjs/logger'
 import { ToolService } from './tools'
 
 // @luckylillia-dev/plugin-sdk/testing (bundled by packages/plugin-sdk/scripts/build-testing.mjs): the neutral layer as
@@ -74,7 +75,7 @@ export async function createTestApp(): Promise<TestAppApi> {
   const ctx = new Context()
   const dataDir = mkdtempSync(path.join(os.tmpdir(), 'luckylillia-test-'))
   // What PluginService gives entries; here every plugin shares the one directory
-  ctx.reflect.accessor('storage', {
+  ctx[Context.services].accessor('storage', {
     get: () => ({
       dir: async (scope: string = 'global', bot?: string | { sid: string }) => {
         const sid = typeof bot === 'string' ? bot : bot?.sid
@@ -84,7 +85,8 @@ export async function createTestApp(): Promise<TestAppApi> {
       },
     }),
   })
-  // As the bot mounts it: std:timer
+  // As the bot mounts it: std:logger, std:timer
+  await ctx.use(LoggerService)
   const timers = ctx.use(TimerService)
   await timers
   await ctx.use(Http)
@@ -109,6 +111,7 @@ export async function createTestApp(): Promise<TestAppApi> {
       await unload(ctx, BotsService)
       await unload(ctx, Http)
       await timers.dispose()
+      await unload(ctx, LoggerService)
       rmSync(dataDir, { recursive: true, force: true })
     },
   }

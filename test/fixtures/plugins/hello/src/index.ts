@@ -2,7 +2,7 @@ import { Context, Schema } from '@luckylillia-dev/plugin-sdk'
 import { format } from './format.js'
 
 export const name = 'hello'
-export const inject = ['std:timer']
+export const inject = ['std:timer', 'std:logger']
 
 export interface Config {
   interval: number
@@ -15,6 +15,6 @@ export const Config: Schema<Config> = Schema.object({
 })
 
 export function apply(ctx: Context, config: Config) {
-  const logger = ctx.logger('hello')
+  const logger = ctx.std.logger('hello')
   ctx.interval(() => logger.info(format(config.text)), config.interval)
 }

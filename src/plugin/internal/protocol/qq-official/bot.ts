@@ -1,6 +1,7 @@
 import h from '@satorijs/element'
 import { Channel, Status } from '@satorijs/protocol'
 import { Context } from 'cordis'
+import { loggerOf } from '@/common/logger'
 import type { Bot, Feature, NeutralResource, SendOptions } from '@luckylillia-dev/plugin-sdk'
 import type { QQOfficialConfig } from '@/common/types'
 import type { SatoriEvent } from '../../../../universal/types'
@@ -146,12 +147,12 @@ export class QQOfficialBot implements Bot, DecodeHost {
   setStatus(status: Status) {
     if (this.status === status) return
     this.status = status
-    this.ctx.parallel('bot/status', this).catch(e => this.ctx.logger('qq-official').warn(e))
+    this.ctx[Context.events].emitAsync('bot/status', this).catch(e => loggerOf(this.ctx, 'qq-official').warn(e))
   }
 
   /** After READY: the bot's own profile, then the menus, once. */
   async initialize() {
-    const logger = this.ctx.logger('qq-official')
+    const logger = loggerOf(this.ctx, 'qq-official')
     try {
       const me = await this.internal.guild.getMe()
       if (me?.username) this.user.name = me.username
@@ -334,7 +335,7 @@ export class QQOfficialBot implements Bot, DecodeHost {
     const out: h[] = []
     for (const element of elements) {
       if (element.type === 'face') {
-        const custom = plugins ? await this.ctx.serial('bot/fallback', this, channelId, element) : undefined
+        const custom = plugins ? await this.ctx[Context.events].bailAsync('bot/fallback', this, channelId, element) : undefined
         out.push(...(custom === undefined ? fallback(element) : h.normalize(custom as h.Fragment)))
       } else {
         out.push(element.children.length ? h(element.type, element.attrs, await this.groupElements(element.children, channelId, plugins)) : element)
@@ -515,7 +516,7 @@ export class QQOfficialBot implements Bot, DecodeHost {
       const context = this.passive.find(key)
       if (context) await this.api.request('POST', `${this.target(channelId)}/messages`, { ...request, ...this.passive.claim(context, false) })
     } catch (e) {
-      this.ctx.logger('qq-official').warn('结束流式回复失败: %s', (e as Error).message)
+      loggerOf(this.ctx, 'qq-official').warn('结束流式回复失败: %s', (e as Error).message)
     }
   }
 

@@ -1,6 +1,7 @@
 import { readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { Context } from 'cordis'
+import { loggerOf } from '@/common/logger'
 import { Context as HonoContext, Hono } from 'hono'
 import { streamSSE } from 'hono/streaming'
 import {
@@ -22,7 +23,7 @@ export function createPluginRoutes(ctx: Context): Hono {
       if (e instanceof PluginConfigError) return c.json({ success: false, message, data: { issues: e.issues } }, 400)
       if (e instanceof PluginRevConflictError) return c.json({ success: false, message, data: { rev: e.rev } }, 409)
       if (e instanceof PluginTrustRequiredError) return c.json({ success: false, message, data: { package: e.pkg } }, 428)
-      ctx.logger('webui').warn(e)
+      loggerOf(ctx, 'webui').warn(e)
       return c.json({ success: false, message }, 500)
     }
   }

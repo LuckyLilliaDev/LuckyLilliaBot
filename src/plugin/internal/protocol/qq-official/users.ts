@@ -1,6 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { Context } from 'cordis'
+import { loggerOf } from '@/common/logger'
 
 const LIMIT = 20_000
 const SAVE_DELAY = 5_000
@@ -29,7 +30,7 @@ export class UserNames {
   private logger
 
   constructor(private ctx: Context, private options: UserNamesOptions) {
-    this.logger = ctx.logger('qq-official')
+    this.logger = loggerOf(ctx, 'qq-official')
   }
 
   async load() {

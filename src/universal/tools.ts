@@ -19,8 +19,7 @@ export class ToolService extends Service implements Tools {
 
   constructor(ctx: Context) {
     super(ctx, 'tools')
-    // reflect.mixin: ctx.mixin is gone in later cordis releases
-    ctx.reflect.mixin('tools', ['tool'])
+    ctx[Context.services].mixin('tools', ['tool'])
   }
 
   tool<A>(def: ToolDefinition<A>): () => void {

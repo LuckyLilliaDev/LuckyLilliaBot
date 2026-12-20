@@ -17,8 +17,7 @@ function fakeContext(entries: Record<string, { id: string; enabled: boolean; con
   const ctx = {
     config: { get: () => ({ log: true, musicCardSignUrl: 'https://sign.example' }), patch: vi.fn((partial: object) => partial) },
     get: (name: string) => (name === 'plugins' ? plugins : undefined),
-    parallel: vi.fn(async () => {}),
-    logger: { warn: vi.fn() },
+    [Context.events]: { emitAsync: vi.fn(async () => {}) },
   } as unknown as Context
   return { ctx, plugins }
 }
