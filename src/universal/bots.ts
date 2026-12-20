@@ -3,6 +3,7 @@ import { Context, Service } from 'cordis'
 import type { Bot, Bots, NeutralEvent, NeutralResource, SendOptions } from '@luckylillia-dev/plugin-sdk'
 import { applyFallbacks } from './fallback'
 import { hooksOf } from './cordis'
+import { NTQQEventBridge } from './ntqqBridge'
 import { Session } from './session'
 
 /** Where an event came from or a message goes, as far as a plugin's scope goes. A Session is one. */
@@ -49,10 +50,13 @@ class BotsService extends Service implements Bots {
   private readonly state: { policy?: ListenerPolicy } = {}
   private prompts = new Map<string, (answer: Session | undefined) => void>()
   private queues = new Map<string, Promise<unknown>>()
+  private readonly ntqqBridge: NTQQEventBridge
 
   constructor(ctx: Context) {
     super(ctx, 'bots')
+    this.ntqqBridge = new NTQQEventBridge(ctx, this, (bot, event) => this.dispatchEvent(bot, event))
     ctx.effect(() => () => {
+      this.ntqqBridge.dispose()
       for (const resolve of this.prompts.values()) resolve(undefined)
       this.prompts.clear()
     })
@@ -110,6 +114,12 @@ class BotsService extends Service implements Bots {
   }
 
   async dispatch(bot: Bot, event: NeutralEvent): Promise<void> {
+    const prepared = this.ntqqBridge.beforeDispatch(bot, event)
+    if (!prepared) return
+    await this.dispatchEvent(bot, prepared)
+  }
+
+  private async dispatchEvent(bot: Bot, event: NeutralEvent): Promise<void> {
     const session = new Session(bot, event, this)
     // A failing transport must not keep the event from the plugins, nor the other way round
     const tap = this.fanOut('bot/session', session, [session])
