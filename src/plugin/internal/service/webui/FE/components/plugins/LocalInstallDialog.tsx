@@ -19,7 +19,7 @@ interface Props {
   busy: boolean
   onScan(): Promise<void>
   onClose(): void
-  onInstalled(installed?: LocalInstalledPlugin): void
+  onInstalled(installed?: LocalInstalledPlugin | LocalInstalledPlugin[], options?: { keepOpen?: boolean }): void
 }
 
 const LocalInstallDialog: React.FC<Props> = ({ scanning, busy, onScan, onClose, onInstalled }) => {

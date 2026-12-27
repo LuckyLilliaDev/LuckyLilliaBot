@@ -256,31 +256,72 @@ const PluginsPage: React.FC = () => {
       showToast(toast.message, toast.type, 8000, { label: '定位到插件', onClick: () => jumpToPlugin(toast.jumpName) })
     } catch (e) { showToast(errorText(e), 'error') }
   }
-  const handleLocalInstalled = (installed?: LocalInstalledPlugin) => {
-    setInstallingLocal(false)
+  const handleLocalInstalled = (
+    installed?: LocalInstalledPlugin | LocalInstalledPlugin[],
+    options?: { keepOpen?: boolean },
+  ) => {
+    if (!options?.keepOpen) setInstallingLocal(false)
     void refresh().then(() => {
       setItemOrder([])
-      if (!installed) return
-      const plan = planLocalInstallAction(usePluginList.getState().plugins ?? [], installed)
-      if (plan.kind === 'toast') {
-        showToast(plan.toast.message, plan.toast.type, 8000, { label: '定位到插件', onClick: () => jumpToPlugin(plan.toast.jumpName) })
+      const list = Array.isArray(installed) ? installed : installed ? [installed] : []
+      if (!list.length) return
+      const currentPlugins = usePluginList.getState().plugins ?? []
+      if (list.length === 1) {
+        const plan = planLocalInstallAction(currentPlugins, list[0])
+        if (plan.kind === 'toast') {
+          showToast(plan.toast.message, plan.toast.type, 8000, { label: '定位到插件', onClick: () => jumpToPlugin(plan.toast.jumpName) })
+          return
+        }
+        const action = { label: '定位到插件', onClick: () => jumpToPlugin(plan.jumpName) }
+        void trustFirst(
+          plan.plugin,
+          async (trust) => {
+            const status = await usePluginList.getState().setEnabled(plan.plugin.id, true, trust)
+            if (status.state === 'failed') {
+              showToast(`已安装 ${plan.label}，但启用后运行出错：${status.error ?? '未知错误'}`, 'error', 8000, action)
+            } else {
+              showToast(`已安装并启用 ${plan.label}`, 'success', 8000, action)
+            }
+          },
+          () => {
+            showToast(`已安装 ${plan.label}（暂未启用）`, 'success', 8000, action)
+          },
+        )
         return
       }
-      const action = { label: '定位到插件', onClick: () => jumpToPlugin(plan.jumpName) }
-      void trustFirst(
-        plan.plugin,
-        async (trust) => {
-          const status = await usePluginList.getState().setEnabled(plan.plugin.id, true, trust)
-          if (status.state === 'failed') {
-            showToast(`已安装 ${plan.label}，但启用后运行出错：${status.error ?? '未知错误'}`, 'error', 8000, action)
-          } else {
-            showToast(`已安装并启用 ${plan.label}`, 'success', 8000, action)
-          }
-        },
-        () => {
-          showToast(`已安装 ${plan.label}（暂未启用）`, 'success', 8000, action)
-        },
+
+      const plans = list.map(item => planLocalInstallAction(currentPlugins, item))
+      const enablePlans = plans.filter((plan): plan is Extract<typeof plan, { kind: 'enable' }> => plan.kind === 'enable')
+      const updatedCount = list.filter(item => item.updated).length
+      const installedCount = list.length - updatedCount
+      const summaryParts = [
+        installedCount > 0 && `安装 ${installedCount} 个`,
+        updatedCount > 0 && `更新 ${updatedCount} 个`,
+      ].filter(Boolean)
+      const firstJump = plans[0]?.kind === 'enable' ? plans[0].jumpName : plans[0]?.toast.jumpName
+      showToast(
+        `已完成批量处理：${summaryParts.join('，')}`,
+        'success',
+        8000,
+        firstJump ? { label: '定位到插件', onClick: () => jumpToPlugin(firstJump) } : undefined,
       )
+      for (const plan of enablePlans) {
+        const action = { label: '定位到插件', onClick: () => jumpToPlugin(plan.jumpName) }
+        void trustFirst(
+          plan.plugin,
+          async (trust) => {
+            const status = await usePluginList.getState().setEnabled(plan.plugin.id, true, trust)
+            if (status.state === 'failed') {
+              showToast(`已安装 ${plan.label}，但启用后运行出错：${status.error ?? '未知错误'}`, 'error', 8000, action)
+            } else {
+              showToast(`已安装并启用 ${plan.label}`, 'success', 8000, action)
+            }
+          },
+          () => {
+            showToast(`已安装 ${plan.label}（暂未启用）`, 'success', 8000, action)
+          },
+        )
+      }
     }).catch(e => showToast(errorText(e), 'error'))
   }
   const card = (item: PluginListItem) => {

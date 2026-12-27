@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WebUIContext } from '@luckylillia-dev/plugin-sdk/webui'
 import { MarketStore, type InstalledPackage, type UpdateInfo } from '@/plugin/internal/tool/market/client/store'
+import { installMarketPlugin, marketStore } from '@/plugin/internal/tool/market/client/index'
+import { ApiError } from '@/plugin/internal/service/webui/FE/utils/api'
 
 const interval = 10 * 60_000
 const installed: InstalledPackage[] = [{ name: 'example', version: '1.0.0', managed: true, root: '/plugins/example' }]
@@ -319,5 +321,37 @@ describe('market update state', () => {
     await store.loadInstalled()
     expect(store.updates).toEqual({ beta: { latest: '1.5.0', update: '1.5.0' } })
     expect(store.checkedAt).toBe(0)
+  })
+
+  it('automatically refreshes the market catalog when install fails with 409 conflict', async () => {
+    let catalogVersion = '1.2.0'
+    const toast = vi.fn()
+    const conflictApi = vi.fn(async (path: string) => {
+      if (path === '/api/market/catalog') {
+        return [{ name: '@luckylillia-dev/plugin-harness', title: 'Harness', version: catalogVersion, description: 'AI' }]
+      }
+      if (path === '/api/market/installed') return []
+      if (path === '/api/market/updates') return {}
+      if (path === '/api/market/install') {
+        catalogVersion = '1.2.1'
+        throw new ApiError('@luckylillia-dev/plugin-harness@1.2.0 is not the catalog version 1.2.1; refresh the plugin market', 409)
+      }
+      return {}
+    })
+
+    const detach = marketStore.connect({ api: conflictApi, toast } as unknown as WebUIContext)
+    try {
+      await marketStore.loadInstalled()
+      await marketStore.loadCatalog()
+      expect(marketStore.catalog?.[0].version).toBe('1.2.0')
+
+      const ok = await installMarketPlugin('@luckylillia-dev/plugin-harness', '1.2.0')
+      expect(ok).toBe(false)
+      expect(marketStore.catalog?.[0].version).toBe('1.2.1')
+      expect(conflictApi.mock.calls.filter(([p]) => p === '/api/market/catalog')).toHaveLength(2)
+      expect(toast).toHaveBeenCalledWith(expect.stringContaining('已自动刷新插件市场'), 'error')
+    } finally {
+      detach()
+    }
   })
 })
