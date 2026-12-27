@@ -38,6 +38,8 @@ interface InstallOutcome extends PackageResult {
 // Local uploads do not reveal their package name until the server validates them.
 const LOCAL_INSTALL = ':local'
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e))
+const isConflictError = (e: unknown): boolean =>
+  typeof e === 'object' && e !== null && 'status' in e && (e as { status?: unknown }).status === 409
 const store = new MarketStore()
 const titleOf = (name: string, title?: string) => title || store.installed?.find(pkg => pkg.name === name)?.title
   || store.catalog?.find(item => item.name === name)?.title || name
@@ -80,11 +82,20 @@ async function update(name: string): Promise<boolean> {
   }), '更新', true))
 }
 
-async function installLocal(file: File): Promise<InstallOutcome | null> {
+async function installLocal(file: File): Promise<{ outcome: InstallOutcome | null; error?: string }> {
   const body = new FormData()
   body.set('file', file)
   body.set('confirm', 'true')
-  return performInstall(LOCAL_INSTALL, file.name, () => store.ctx!.api<InstallOutcome>('/api/market/install-local', { body }), '安装', false)
+  let failure: string | undefined
+  const outcome = await performInstall(
+    LOCAL_INSTALL,
+    file.name,
+    () => store.ctx!.api<InstallOutcome>('/api/market/install-local', { body }),
+    '安装',
+    false,
+    err => { failure = err },
+  )
+  return { outcome, error: failure }
 }
 
 async function performInstall(
@@ -93,6 +104,7 @@ async function performInstall(
   request: () => Promise<InstallOutcome>,
   action = '安装',
   announceSuccess = true,
+  onError?: (message: string) => void,
 ): Promise<InstallOutcome | null> {
   if (!store.ctx || store.busy.has(key) || !store.installed || store.installedError) return null
   const ctx = store.ctx
@@ -101,6 +113,7 @@ async function performInstall(
   store.setLocalProgress(key, queued ? { phase: 'queued', detail: '排队中…' } : { phase: 'planning', detail: '正在准备…' })
   store.cancelPendingUpdateCheck()
   store.emit()
+  let conflict = false
   try {
     const outcome = await request()
     const name = outcome.name
@@ -128,11 +141,17 @@ async function performInstall(
     }
     return outcome
   } catch (e) {
-    ctx.toast(`${action} ${label} 失败：${errorText(e)}`, 'error')
+    conflict = isConflictError(e)
+    const detail = errorText(e)
+    onError?.(detail)
+    ctx.toast(conflict ? `${action} ${label} 失败：${detail}（已自动刷新插件市场）` : `${action} ${label} 失败：${detail}`, 'error')
     return null
   } finally {
     if (store.ctx === ctx) {
       await store.loadInstalled()
+      if (conflict && store.ctx === ctx) {
+        await store.loadCatalog(true)
+      }
       if (store.ctx === ctx) {
         store.busy.delete(key)
         store.clearLocalProgress(key)
@@ -150,16 +169,22 @@ async function uninstall(name: string, options: { keepConfig?: boolean } = {}): 
   store.busy.add(name)
   store.cancelPendingUpdateCheck()
   store.emit()
+  let conflict = false
   try {
     const outcome = await ctx.api<{ instances?: InstanceResult[] }>('/api/market/uninstall', { body: { name, keepConfig: options.keepConfig === true } })
     reportResult(ctx, `已卸载 ${titleOf(name)}`, outcome)
     return true
   } catch (e) {
-    ctx.toast(`卸载 ${titleOf(name)} 失败：${errorText(e)}`, 'error')
+    conflict = isConflictError(e)
+    const detail = errorText(e)
+    ctx.toast(conflict ? `卸载 ${titleOf(name)} 失败：${detail}（已自动刷新插件市场）` : `卸载 ${titleOf(name)} 失败：${detail}`, 'error')
     return false
   } finally {
     if (store.ctx === ctx) {
       await store.loadInstalled()
+      if (conflict && store.ctx === ctx) {
+        await store.loadCatalog(true)
+      }
       if (store.ctx === ctx) {
         store.busy.delete(name)
         store.emit()
@@ -207,31 +232,49 @@ const CatalogBridge: React.FC<PluginCatalogProps> = ({ loadCatalog, onChange }) 
   return null
 }
 
+interface LocalInstalledItem {
+  name: string
+  title?: string
+  version?: string
+  updated?: boolean
+  entries?: string[]
+}
+
 const LocalInstall: React.FC<{
-  onInstalled(installed?: { name: string; title?: string; version?: string; updated?: boolean; entries?: string[] }): void
+  onInstalled(installed?: LocalInstalledItem | LocalInstalledItem[], options?: { keepOpen?: boolean }): void
   disabled?: boolean
 }> = ({ onInstalled, disabled }) => {
   const market = useMarket()
   const localProgress = market.mergedProgress()[LOCAL_INSTALL]
+  // Background focus/visibility refreshes (when market.installed is already populated) must not
+  // disable the upload input, or returning from Android's external file picker drops the chosen file.
+  const notReady = !market.installed && market.loadingInstalled
   return (
     <LocalInstallPanel
       busy={market.busy.has(LOCAL_INSTALL) || !!localProgress}
-      disabled={!!disabled || !market.installed || market.loadingInstalled || !!market.installedError || market.busy.has(LOCAL_INSTALL)}
+      disabled={!!disabled || !market.installed || notReady || !!market.installedError || market.busy.has(LOCAL_INSTALL)}
       progress={localProgress}
       error={market.installedError}
       onRetry={() => { void market.refresh() }}
-      onInstall={async file => {
-        const outcome = await installLocal(file)
+      onInstallFile={async (file) => {
+        const { outcome, error } = await installLocal(file)
         if (outcome) {
-          onInstalled({
-            name: outcome.name,
-            title: titleOf(outcome.name, outcome.title),
-            version: outcome.version,
-            updated: !!outcome.previous,
-            entries: outcome.entries,
-          })
+          return {
+            ok: true,
+            installed: {
+              name: outcome.name,
+              title: titleOf(outcome.name, outcome.title),
+              version: outcome.version,
+              updated: !!outcome.previous,
+              entries: outcome.entries,
+            },
+          }
         }
-        return Boolean(outcome)
+        return { ok: false, error }
+      }}
+      onBatchComplete={(installed, hadFailures) => {
+        if (!installed.length) return
+        onInstalled(installed.length === 1 ? installed[0] : installed, { keepOpen: hadFailures })
       }}
     />
   )
@@ -244,4 +287,5 @@ const apply: WebUIPlugin = (ctx) => {
   return disconnect
 }
 
+export { install as installMarketPlugin, store as marketStore, uninstall as uninstallMarketPlugin, update as updateMarketPlugin }
 export default apply
