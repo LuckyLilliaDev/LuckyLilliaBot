@@ -11,16 +11,8 @@ body:
     id: system-version
     attributes:
       label: 系统版本
-      description: 运行 QQNT 的系统版本
+      description: 运行 LLBot 的系统版本
       placeholder: Windows 10 Pro Workstation 22H2
-    validations:
-      required: true
-  - type: input
-    id: qqnt-version
-    attributes:
-      label: QQNT 版本
-      description: 可在 QQNT 的关于或设置页中找到
-      placeholder: 9.9.7-21804
     validations:
       required: true
   - type: input
@@ -28,15 +20,9 @@ body:
     attributes:
       label: LLBot 版本
       description:
-      placeholder: 6.6.0
+      placeholder: 9.0.0
     validations:
       required: true
-  - type: input
-    id: onebot-client-version
-    attributes:
-      label: OneBot 客户端
-      description: 连接至 LLBot 的客户端版本信息
-      placeholder: Overflow 2.16.0-2cf7991-SNAPSHOT
   - type: textarea
     id: what-happened
     attributes:
