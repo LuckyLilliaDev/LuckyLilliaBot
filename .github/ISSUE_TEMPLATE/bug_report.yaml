@@ -54,9 +54,3 @@ body:
       label: LLBot 运行日志
       description:
       render: shell
-  - type: textarea
-    id: onebot-client-log
-    attributes:
-      label: OneBot 客户端运行日志
-      description: 粘贴 OneBot 客户端的相关日志内容到此处
-      render: shell
