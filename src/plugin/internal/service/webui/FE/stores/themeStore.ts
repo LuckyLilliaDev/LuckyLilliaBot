@@ -81,3 +81,14 @@ if (typeof window !== 'undefined' && window.matchMedia) {
     }
   })
 }
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('llbot:theme-sync', (event) => {
+    const detail = (event as CustomEvent<{ mode?: ThemeMode; handled?: boolean }>).detail
+    const mode = detail?.mode
+    if (mode === 'light' || mode === 'dark' || mode === 'auto') {
+      useThemeStore.getState().setMode(mode)
+      detail.handled = true
+    }
+  })
+}
