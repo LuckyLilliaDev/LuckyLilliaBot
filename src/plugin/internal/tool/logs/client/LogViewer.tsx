@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react'
 import { Terminal, Trash2, Pause, Play, ArrowDown } from 'lucide-react'
 import { usePluginContext } from '@luckylillia-dev/plugin-sdk/webui'
 import LogFileSwitch from './LogFileSwitch'
@@ -12,9 +12,12 @@ interface LogRecord {
   dateTimeStr: string
 }
 
-const LOG_ITEM_HEIGHT = 72
+interface KeyedLogRecord extends LogRecord {
+  seq: number
+}
+
 const MAX_LOGS = 1000
-const BUFFER_SIZE = 10
+const BOTTOM_THRESHOLD = 40
 const LOG_LEVELS = [
   { value: 'all', label: '全部' },
   { value: 'debug', label: 'Debug' },
@@ -25,25 +28,32 @@ const LOG_LEVELS = [
 
 const LogViewer: React.FC = () => {
   const ctx = usePluginContext()
-  const [logs, setLogs] = useState<LogRecord[]>([])
+  const [logs, setLogs] = useState<KeyedLogRecord[]>([])
   const [isPaused, setIsPaused] = useState(false)
   const [autoScroll, setAutoScroll] = useState(true)
   const [filter, setFilter] = useState('')
   const [levelFilter, setLevelFilter] = useState<string>('all')
   const [connected, setConnected] = useState(false)
-  const [scrollTop, setScrollTop] = useState(0)
   const containerRef = useRef<HTMLDivElement>(null)
-  const pausedLogsRef = useRef<LogRecord[]>([])
+  const seqRef = useRef(0)
+  const pausedLogsRef = useRef<KeyedLogRecord[]>([])
   // For the stream, which stays open across pausing
   const pausedRef = useRef(false)
   // A reconnect while paused: what was buffered since replaces the list on resume
   const replaceOnResume = useRef(false)
+  const autoScrollRef = useRef(true)
+  autoScrollRef.current = autoScroll
+  const programmaticScrollRef = useRef(false)
 
   const scrollToBottom = useCallback(() => {
-    if (containerRef.current && autoScroll) {
-      containerRef.current.scrollTop = containerRef.current.scrollHeight
-    }
-  }, [autoScroll])
+    const el = containerRef.current
+    if (!el) return
+    programmaticScrollRef.current = true
+    el.scrollTop = el.scrollHeight
+    requestAnimationFrame(() => {
+      programmaticScrollRef.current = false
+    })
+  }, [])
 
   useEffect(() => {
     let mounted = true
@@ -63,11 +73,12 @@ const LogViewer: React.FC = () => {
       if (!mounted) return
       try {
         const record: LogRecord = JSON.parse(event.data)
+        const keyed: KeyedLogRecord = { ...record, seq: ++seqRef.current }
         if (pausedRef.current) {
-          pausedLogsRef.current.push(record)
+          pausedLogsRef.current.push(keyed)
         } else {
           setLogs(prev => {
-            const newLogs = [...prev, record]
+            const newLogs = [...prev, keyed]
             return newLogs.length > MAX_LOGS ? newLogs.slice(-MAX_LOGS) : newLogs
           })
         }
@@ -83,11 +94,38 @@ const LogViewer: React.FC = () => {
     return () => { mounted = false; es.close() }
   }, [ctx])
 
-  useEffect(() => { scrollToBottom() }, [logs, scrollToBottom])
+  const filteredLogs = useMemo(() => {
+    let result = logs
+    if (levelFilter !== 'all') result = result.filter(log => log.type.toLowerCase() === levelFilter)
+    if (filter) {
+      const lowerFilter = filter.toLowerCase()
+      result = result.filter(log => [log.content, log.type, log.source, log.plugin?.name, log.plugin?.title]
+        .some(value => value?.toLowerCase().includes(lowerFilter)))
+    }
+    return result
+  }, [logs, filter, levelFilter])
+
+  useLayoutEffect(() => {
+    if (autoScroll) scrollToBottom()
+  }, [filteredLogs, autoScroll, scrollToBottom])
 
   const handleScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
-    setScrollTop(e.currentTarget.scrollTop)
+    if (programmaticScrollRef.current) return
+    const el = e.currentTarget
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_THRESHOLD
+    if (atBottom !== autoScrollRef.current) {
+      setAutoScroll(atBottom)
+    }
   }, [])
+
+  const toggleAutoScroll = () => {
+    if (autoScroll) {
+      setAutoScroll(false)
+    } else {
+      setAutoScroll(true)
+      scrollToBottom()
+    }
+  }
 
   const handlePause = () => {
     pausedRef.current = true
@@ -119,28 +157,13 @@ const LogViewer: React.FC = () => {
     }
   }
 
-  const filteredLogs = useMemo(() => {
-    let result = logs
-    if (levelFilter !== 'all') result = result.filter(log => log.type.toLowerCase() === levelFilter)
-    if (filter) {
-      const lowerFilter = filter.toLowerCase()
-      result = result.filter(log => [log.content, log.type, log.source, log.plugin?.name, log.plugin?.title]
-        .some(value => value?.toLowerCase().includes(lowerFilter)))
-    }
-    return result
-  }, [logs, filter, levelFilter])
-
   useEffect(() => {
-    setScrollTop(0)
-    if (containerRef.current) containerRef.current.scrollTop = 0
+    if (!autoScrollRef.current && containerRef.current) {
+      programmaticScrollRef.current = true
+      containerRef.current.scrollTop = 0
+      requestAnimationFrame(() => { programmaticScrollRef.current = false })
+    }
   }, [filter, levelFilter])
-
-  const containerHeight = containerRef.current?.clientHeight || 500
-  const totalHeight = filteredLogs.length * LOG_ITEM_HEIGHT
-  const startIndex = Math.max(0, Math.floor(scrollTop / LOG_ITEM_HEIGHT) - BUFFER_SIZE)
-  const endIndex = Math.min(filteredLogs.length, Math.ceil((scrollTop + containerHeight) / LOG_ITEM_HEIGHT) + BUFFER_SIZE)
-  const visibleLogs = filteredLogs.slice(startIndex, endIndex)
-  const offsetY = startIndex * LOG_ITEM_HEIGHT
 
   return (
     <div className="space-y-4">
@@ -171,7 +194,7 @@ const LogViewer: React.FC = () => {
               ))}
             </div>
             <input type="text" placeholder="搜索日志..." value={filter} onChange={(e) => setFilter(e.target.value)} className="px-3 py-1.5 text-sm bg-theme-input border border-theme-input rounded-lg focus:ring-2 focus:ring-pink-500 focus:border-transparent w-40 text-theme placeholder:text-theme-hint" />
-            <button onClick={() => setAutoScroll(!autoScroll)} className={`p-2 rounded-lg transition-all ${autoScroll ? 'gradient-primary text-white shadow-md' : 'bg-theme-input text-theme-secondary hover:bg-theme-item-hover'}`} title={autoScroll ? '自动滚动已开启' : '自动滚动已关闭'}><ArrowDown size={18} /></button>
+            <button onClick={toggleAutoScroll} className={`p-2 rounded-lg transition-all ${autoScroll ? 'gradient-primary text-white shadow-md' : 'bg-theme-input text-theme-secondary hover:bg-theme-item-hover'}`} title={autoScroll ? '自动滚动已开启' : '自动滚动已关闭（点击回到底部）'}><ArrowDown size={18} /></button>
             <button onClick={isPaused ? handleResume : handlePause} className={`p-2 rounded-lg transition-all ${isPaused ? 'bg-gradient-to-br from-green-500 to-emerald-500 text-white shadow-md' : 'bg-gradient-to-br from-amber-500 to-orange-500 text-white shadow-md'}`} title={isPaused ? '继续' : '暂停'}>{isPaused ? <Play size={18} /> : <Pause size={18} />}</button>
             <button onClick={handleClear} className="p-2 bg-gradient-to-br from-red-500 to-pink-500 text-white rounded-lg shadow-md hover:shadow-lg transition-all" title="清空日志"><Trash2 size={18} /></button>
           </div>
@@ -196,7 +219,7 @@ const LogViewer: React.FC = () => {
               </div>
             </div>
             <div className="flex items-center gap-1.5 flex-shrink-0">
-              <button onClick={() => setAutoScroll(!autoScroll)} aria-label={autoScroll ? '自动滚动已开启' : '自动滚动已关闭'} className={`p-2 rounded-lg transition-all ${autoScroll ? 'gradient-primary text-white shadow-md' : 'bg-theme-input text-theme-secondary hover:bg-theme-item-hover'}`} title={autoScroll ? '自动滚动已开启' : '自动滚动已关闭'}><ArrowDown size={16} /></button>
+              <button onClick={toggleAutoScroll} aria-label={autoScroll ? '自动滚动已开启' : '自动滚动已关闭'} className={`p-2 rounded-lg transition-all ${autoScroll ? 'gradient-primary text-white shadow-md' : 'bg-theme-input text-theme-secondary hover:bg-theme-item-hover'}`} title={autoScroll ? '自动滚动已开启' : '自动滚动已关闭（点击回到底部）'}><ArrowDown size={16} /></button>
               <button onClick={isPaused ? handleResume : handlePause} aria-label={isPaused ? '继续' : '暂停'} className={`p-2 rounded-lg transition-all ${isPaused ? 'bg-gradient-to-br from-green-500 to-emerald-500 text-white shadow-md' : 'bg-gradient-to-br from-amber-500 to-orange-500 text-white shadow-md'}`} title={isPaused ? '继续' : '暂停'}>{isPaused ? <Play size={16} /> : <Pause size={16} />}</button>
               <button onClick={handleClear} aria-label="清空日志" className="p-2 bg-gradient-to-br from-red-500 to-pink-500 text-white rounded-lg shadow-md hover:shadow-lg transition-all" title="清空日志"><Trash2 size={16} /></button>
             </div>
@@ -216,32 +239,38 @@ const LogViewer: React.FC = () => {
       </div>
 
       <div className="card p-3 sm:p-4">
-        <div ref={containerRef} onScroll={handleScroll} className="h-[calc(100dvh-260px)] md:h-[calc(100vh-240px)] min-h-[320px] overflow-auto pr-0 md:pr-2">
+        <div
+          ref={containerRef}
+          onScroll={handleScroll}
+          style={{ overflowAnchor: 'none' }}
+          className="h-[calc(100dvh-260px)] md:h-[calc(100vh-240px)] min-h-[320px] overflow-auto pr-0 md:pr-2"
+        >
           {filteredLogs.length === 0 ? (
             <div className="flex flex-col items-center justify-center h-full text-theme-hint">
               <Terminal size={48} className="mb-3 opacity-50" /><p className="text-sm">等待日志...</p>
             </div>
           ) : (
-            <div style={{ height: totalHeight, position: 'relative' }}>
-              <div style={{ transform: `translateY(${offsetY}px)` }} className="space-y-1.5">
-                {visibleLogs.map((log, index) => {
-                  const style = getLogStyle(log.type)
-                  return (
-                    <div key={`${log.timestamp}-${startIndex + index}`} className={`p-2.5 rounded-lg ${style.bg} hover:shadow-sm transition-shadow`}>
-                      <div className="flex items-start gap-2">
-                        <div className="flex-1 min-w-0">
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mb-0.5">
-                            <span className="text-xs text-theme-hint font-mono">{log.dateTimeStr}</span>
-                            <span className={`text-xs font-medium px-1.5 py-0.5 rounded whitespace-nowrap ${style.badge}`}>{log.type.toUpperCase()}</span>
-                          </div>
-                          <p className="text-sm text-theme-secondary whitespace-pre-wrap break-all font-mono">
-                            <span className="font-semibold text-theme" title={log.source}>[{log.plugin?.title || log.source || '系统'}]</span>{' '}{log.content}
-                          </p>
+            <div className="space-y-1.5">
+              {filteredLogs.map((log) => {
+                const style = getLogStyle(log.type)
+                return (
+                  <div key={log.seq} className={`p-2.5 rounded-lg ${style.bg} hover:shadow-sm transition-shadow`}>
+                    <div className="flex items-start gap-2">
+                      <div className="flex-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mb-0.5">
+                          <span className="text-xs text-theme-hint font-mono">{log.dateTimeStr}</span>
+                          <span className={`text-xs font-medium px-1.5 py-0.5 rounded whitespace-nowrap ${style.badge}`}>{log.type.toUpperCase()}</span>
                         </div>
+                        <p className="text-sm text-theme-secondary whitespace-pre-wrap break-all font-mono">
+                          <span className="font-semibold text-theme" title={log.source}>[{log.plugin?.title || log.source || '系统'}]</span>{' '}{log.content}
+                        </p>
                       </div>
                     </div>
-                  )
-                })}
+                  </div>
+                )
+              })}
+              <div className="py-2 text-center text-xs text-theme-hint select-none">
+                已显示全部 {filteredLogs.length} 条日志
               </div>
             </div>
           )}

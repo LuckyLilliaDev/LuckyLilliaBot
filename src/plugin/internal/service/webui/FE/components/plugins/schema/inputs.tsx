@@ -96,12 +96,15 @@ const UNITS = [
   { label: '天', factor: 86_400_000 },
 ]
 
-/** Schema role 'ms': stored in milliseconds, edited in the largest unit that divides it. */
+/** Schema role 'ms': stored in milliseconds, displayed in seconds (or the largest larger unit that divides it). */
 export function DurationInput({ value, onChange, invalid }: InputProps<number>) {
-  const fit = (ms: number | undefined) => [...UNITS].reverse().find(unit => ms !== undefined && ms !== 0 && ms % unit.factor === 0) ?? UNITS[1]
+  const fit = (ms: number | undefined) => {
+    if (ms === undefined || ms === 0) return UNITS[1]
+    return [...UNITS.slice(1)].reverse().find(unit => ms % unit.factor === 0) ?? UNITS[1]
+  }
   const [unit, setUnit] = useState(() => fit(value))
   useEffect(() => {
-    if (value !== undefined && value % unit.factor !== 0) setUnit(fit(value))
+    if (value !== undefined && unit.factor > 1000 && value % unit.factor !== 0) setUnit(fit(value))
   }, [value])
   return (
     <div className="flex gap-2">
